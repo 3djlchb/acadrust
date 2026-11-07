@@ -106,3 +106,33 @@ fn missing_fields_partial_scalars_and_unverified_versions_remain_rejected() {
         .splice(0..0, [AssocCurveValue::Int(1), AssocCurveValue::Int(17)]);
     assert!(read_edge(DxfVersion::AC1018, &nested).is_none());
 }
+
+#[test]
+fn a_legacy_implicit_ellipse_is_not_promoted_as_an_unverified_layout() {
+    for version in [
+        DxfVersion::AC1021,
+        DxfVersion::AC1024,
+        DxfVersion::AC1027,
+        DxfVersion::AC1032,
+    ] {
+        let mut document = CadDocument::new();
+        document.version = version;
+        let handle = document.allocate_handle();
+        document.objects.insert(
+            handle,
+            ObjectType::Associative(AssociativeObject {
+                handle,
+                owner: document.header.named_objects_dict_handle,
+                dxf_name: "ACDBASSOCEDGEACTIONPARAM".into(),
+                cpp_class_name: "AcDbAssocEdgeActionParam".into(),
+                data: AssociativeData::EdgeActionParam(ellipse()),
+                source_version: Some(DxfVersion::AC1018),
+                ..Default::default()
+            }),
+        );
+        assert!(
+            DwgWriter::write_to_vec(&document).is_err(),
+            "{version:?}: keep refusing unverified promotion"
+        );
+    }
+}
