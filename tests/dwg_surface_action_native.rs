@@ -66,3 +66,59 @@ fn revolved_surface_dxf_keeps_its_native_final_flag() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn explicit_plane_parameter_trailers_are_not_silently_discarded() {
+    use acadrust::objects::{AssocSurfaceActionBody, AssocSurfaceActionKind, AssociativeObject};
+    use acadrust::types::DxfVersion;
+    use acadrust::{CadDocument, DwgWriter, DxfReader};
+    use std::io::Cursor;
+    for dxf in [false, true] {
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1018;
+        let mut body = AssocSurfaceActionBody {
+            kind: AssocSurfaceActionKind::Plane,
+            ..Default::default()
+        };
+        body.parameter_body.version = 2;
+        body.parameter_body.empty_value_marker = 7;
+        body.surface_body.marker = 9;
+        let handle = doc.allocate_handle();
+        doc.objects.insert(
+            handle,
+            ObjectType::Associative(AssociativeObject {
+                handle,
+                owner: doc.header.named_objects_dict_handle,
+                dxf_name: "ACDBASSOCPLANESURFACEACTIONBODY".into(),
+                cpp_class_name: "AcDbAssocPlaneSurfaceActionBody".into(),
+                data: AssociativeData::SurfaceActionBody(body),
+                ..Default::default()
+            }),
+        );
+        let back = if dxf {
+            let bytes = DxfWriter::new(&doc).write_to_vec().unwrap();
+            DxfReader::from_reader(Cursor::new(bytes))
+                .unwrap()
+                .read()
+                .unwrap()
+        } else {
+            DwgReader::from_stream(Cursor::new(DwgWriter::write_to_vec(&doc).unwrap()))
+                .read()
+                .unwrap()
+        };
+        let ObjectType::Associative(object) = &back.objects[&handle] else {
+            panic!("plane action missing")
+        };
+        let AssociativeData::SurfaceActionBody(body) = &object.data else {
+            panic!("wrong plane action")
+        };
+        assert_eq!(
+            body.parameter_body.empty_value_marker, 7,
+            "dxf={dxf}: preserve an explicit trailer"
+        );
+        assert_eq!(
+            body.surface_body.marker, 9,
+            "dxf={dxf}: preserve the separate surface fields"
+        );
+    }
+}
