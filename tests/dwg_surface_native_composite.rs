@@ -20,3 +20,53 @@ fn native_surface_composite_arcs_keep_all_four_parts() {
     }).unwrap();
     worker.join().unwrap();
 }
+
+#[test]
+fn unverified_legacy_compound_arcs_are_not_promoted() {
+    use acadrust::objects::{AssocEdgeActionParam, AssociativeObject};
+    use acadrust::types::{DxfVersion, Vector3};
+    use acadrust::{CadDocument, DwgWriter};
+    let mut curve = vec![AssocCurveValue::Int(4)];
+    for _ in 0..4 {
+        curve.push(AssocCurveValue::Int(11));
+        curve.extend([
+            AssocCurveValue::Point(Vector3::new(1.0, 2.0, 0.0)),
+            AssocCurveValue::Point(Vector3::new(0.0, 0.0, 1.0)),
+            AssocCurveValue::Point(Vector3::new(1.0, 0.0, 0.0)),
+            AssocCurveValue::Real(8.0),
+            AssocCurveValue::Real(0.5),
+            AssocCurveValue::Real(1.5),
+        ]);
+    }
+    for version in [
+        DxfVersion::AC1021,
+        DxfVersion::AC1024,
+        DxfVersion::AC1027,
+        DxfVersion::AC1032,
+    ] {
+        let mut doc = CadDocument::new();
+        doc.version = version;
+        let handle = doc.allocate_handle();
+        doc.objects.insert(
+            handle,
+            ObjectType::Associative(AssociativeObject {
+                handle,
+                owner: doc.header.named_objects_dict_handle,
+                dxf_name: "ACDBASSOCEDGEACTIONPARAM".into(),
+                cpp_class_name: "AcDbAssocEdgeActionParam".into(),
+                source_version: Some(DxfVersion::AC1018),
+                data: AssociativeData::EdgeActionParam(AssocEdgeActionParam {
+                    has_action: true,
+                    action_type: 47,
+                    curve: curve.clone(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        );
+        assert!(
+            DwgWriter::write_to_vec(&doc).is_err(),
+            "{version:?}: unverified legacy composite promotion"
+        );
+    }
+}
