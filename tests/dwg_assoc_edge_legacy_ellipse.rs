@@ -136,3 +136,37 @@ fn a_legacy_implicit_ellipse_is_not_promoted_as_an_unverified_layout() {
         );
     }
 }
+
+#[test]
+fn an_implicit_legacy_ellipse_is_not_promoted_to_modern_dxf() {
+    use acadrust::DxfWriter;
+    for version in [
+        DxfVersion::AC1021,
+        DxfVersion::AC1024,
+        DxfVersion::AC1027,
+        DxfVersion::AC1032,
+    ] {
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1018;
+        let handle = doc.allocate_handle();
+        doc.objects.insert(
+            handle,
+            ObjectType::Associative(AssociativeObject {
+                handle,
+                owner: doc.header.named_objects_dict_handle,
+                dxf_name: "ACDBASSOCEDGEACTIONPARAM".into(),
+                cpp_class_name: "AcDbAssocEdgeActionParam".into(),
+                source_version: Some(DxfVersion::AC1018),
+                data: AssociativeData::EdgeActionParam(ellipse()),
+                ..Default::default()
+            }),
+        );
+        assert!(
+            DxfWriter::new(&doc)
+                .with_version(version)
+                .write_to_vec()
+                .is_err(),
+            "{version:?}: modern DXF layout is not validated"
+        );
+    }
+}
