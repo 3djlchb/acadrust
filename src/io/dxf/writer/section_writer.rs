@@ -4409,12 +4409,21 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             self.writer.write_double(43, lwpoly.constant_width)?;
         }
 
+        // Vertex widths only when some vertex has one, as the DWG writer
+        // encodes them (its widths flag): the DXF reference does not use
+        // group 43 when 40/41 are given, so zero vertex widths written beside
+        // a constant width made readers draw the polyline without its width.
+        let has_widths = lwpoly
+            .vertices
+            .iter()
+            .any(|v| v.start_width != 0.0 || v.end_width != 0.0);
         for vertex in &lwpoly.vertices {
             self.writer.write_double(10, vertex.location.x)?;
             self.writer.write_double(20, vertex.location.y)?;
-            // Always write start width, end width, and bulge (default to 0.0 if not set)
-            self.writer.write_double(40, vertex.start_width)?;
-            self.writer.write_double(41, vertex.end_width)?;
+            if has_widths {
+                self.writer.write_double(40, vertex.start_width)?;
+                self.writer.write_double(41, vertex.end_width)?;
+            }
             self.writer.write_double(42, vertex.bulge)?;
             // Vertex ids only exist in R2010+ drawings; earlier formats have
             // no such field.
