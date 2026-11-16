@@ -84,7 +84,10 @@ fn a_constant_width_is_written_as_43_alone() {
     );
     let lw = read_back(&doc);
     assert_eq!(lw.constant_width, 0.25);
-    assert!(lw.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0));
+    assert!(lw
+        .vertices
+        .iter()
+        .all(|v| v.start_width == 0.0 && v.end_width == 0.0));
 }
 
 #[test]
@@ -96,7 +99,11 @@ fn vertex_widths_are_written_at_every_vertex() {
     assert_eq!(values(&groups, 40), vec![0.1, 0.3, 0.0, 0.5]);
     assert_eq!(values(&groups, 41), vec![0.2, 0.4, 0.0, 0.5]);
     let lw = read_back(&doc);
-    let back: Vec<(f64, f64)> = lw.vertices.iter().map(|v| (v.start_width, v.end_width)).collect();
+    let back: Vec<(f64, f64)> = lw
+        .vertices
+        .iter()
+        .map(|v| (v.start_width, v.end_width))
+        .collect();
     assert_eq!(back, widths);
 }
 
