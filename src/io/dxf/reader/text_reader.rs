@@ -79,8 +79,12 @@ impl<R: Read + Seek> DxfTextReader<R> {
                 }
             }
         };
-        // Characters outside the code page arrive as MIF escapes.
-        let line = if crate::io::dxf::code_page::has_legacy_escape(&line) {
+        // Characters outside the code page arrive as MIF escapes. Both begin
+        // with a backslash: a line without one, nearly every line, is not
+        // searched for them.
+        let line = if line.as_bytes().contains(&b'\\')
+            && crate::io::dxf::code_page::has_legacy_escape(&line)
+        {
             match self.encoding {
                 Some(encoding) => {
                     crate::io::dxf::code_page::decode_legacy_escapes_in(&line, encoding)
@@ -150,7 +154,7 @@ impl<R: Read + Seek> DxfTextReader<R> {
         };
 
         // Process special character sequences in strings
-        let value = self.process_string_value(&value_line);
+        let value = self.process_string_value(value_line);
 
         let pair = DxfCodePair::new(code, value);
         self.observe_pair(&pair, pair_offset);
@@ -171,10 +175,11 @@ impl<R: Read + Seek> DxfTextReader<R> {
     }
 
     /// Process special character sequences in DXF strings
-    fn process_string_value(&self, value: &str) -> String {
-        // Fast path: most DXF values contain no escape sequences
-        if !value.contains('^') {
-            return value.to_string();
+    fn process_string_value(&self, value: String) -> String {
+        // Fast path: most DXF values contain no escape sequences, and the
+        // line read is the value itself: no second copy of it.
+        if !value.as_bytes().contains(&b'^') {
+            return value;
         }
         value
             .replace("^J", "\n")
@@ -300,5 +305,20 @@ mod tests {
 
         let pair = reader.read_pair().unwrap().unwrap();
         assert_eq!(pair.value_string, "Line1\nLine2\rLine3");
+    }
+
+    #[test]
+    fn test_unicode_escape_in_a_value_is_decoded() {
+        // A value with a backslash is still searched for \U+ escapes; a
+        // value without one, nearly every value, is passed by.
+        let data = "1\nA\\U+00E9B\n1\nplain\n";
+        let cursor = Cursor::new(data.as_bytes());
+        let buf_reader = BufReader::new(cursor);
+        let mut reader = DxfTextReader::new(buf_reader).unwrap();
+
+        let pair = reader.read_pair().unwrap().unwrap();
+        assert_eq!(pair.value_string, "A\u{e9}B");
+        let pair = reader.read_pair().unwrap().unwrap();
+        assert_eq!(pair.value_string, "plain");
     }
 }
