@@ -181,18 +181,27 @@ fn copy_literals(
     count: usize,
     max_size: usize,
 ) {
-    for _ in 0..count {
-        if *si >= source.len() || output.len() >= max_size {
-            break;
-        }
-        output.push(source[*si]);
-        *si += 1;
+    // As many as asked, the source holds and the output may still take.
+    let count = count
+        .min(source.len().saturating_sub(*si))
+        .min(max_size.saturating_sub(output.len()));
+    if count == 0 {
+        return; // also when `si` is already past the source's end
     }
+    output.extend_from_slice(&source[*si..*si + count]);
+    *si += count;
 }
 
 /// Copy a match from earlier in the output buffer (back-reference).
 #[inline]
 fn copy_match(output: &mut Vec<u8>, offset: usize, length: usize, max_size: usize) {
+    let end = output.len();
+    let count = length.min(max_size.saturating_sub(end));
+    if offset <= end && offset >= count {
+        // Wholly inside what is already written: one copy.
+        output.extend_from_within(end - offset..end - offset + count);
+        return;
+    }
     let start = output.len().saturating_sub(offset);
     for i in 0..length {
         if output.len() >= max_size {
@@ -312,6 +321,66 @@ mod tests {
     fn test_roundtrip_large_repetitive() {
         // Large enough to trigger long matches
         roundtrip(&vec![42u8; 100_000]);
+    }
+
+    /// The byte-at-a-time copies the block copies replaced.
+    fn literals_one_by_one(
+        source: &[u8],
+        si: &mut usize,
+        output: &mut Vec<u8>,
+        count: usize,
+        max_size: usize,
+    ) {
+        for _ in 0..count {
+            if *si >= source.len() || output.len() >= max_size {
+                break;
+            }
+            output.push(source[*si]);
+            *si += 1;
+        }
+    }
+
+    fn match_one_by_one(output: &mut Vec<u8>, offset: usize, length: usize, max_size: usize) {
+        let start = output.len().saturating_sub(offset);
+        for i in 0..length {
+            if output.len() >= max_size {
+                break;
+            }
+            let idx = start + i;
+            let byte = if idx < output.len() { output[idx] } else { 0 };
+            output.push(byte);
+        }
+    }
+
+    #[test]
+    fn test_block_copies_match_the_byte_at_a_time_copies() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            // Overlapping, disjoint and out-of-range offsets, short sources,
+            // and outputs near or at their limit.
+            let written: Vec<u8> = (0..next(40)).map(|i| (i * 7) as u8).collect();
+            let source: Vec<u8> = (0..next(40)).map(|i| (i * 13 + 1) as u8).collect();
+            let (count, offset) = (next(50), next(60) + 1);
+            let max_size = written.len() + next(60);
+            let si = next(source.len() + 2);
+
+            let (mut a, mut b) = (written.clone(), written.clone());
+            let (mut sa, mut sb) = (si, si);
+            literals_one_by_one(&source, &mut sa, &mut a, count, max_size);
+            copy_literals(&source, &mut sb, &mut b, count, max_size);
+            assert_eq!((a, sa), (b, sb), "literals: {si} {count} {max_size}");
+
+            let (mut a, mut b) = (written.clone(), written.clone());
+            match_one_by_one(&mut a, offset, count, max_size);
+            copy_match(&mut b, offset, count, max_size);
+            assert_eq!(a, b, "match: {} {offset} {count} {max_size}", written.len());
+        }
     }
 
     #[test]
