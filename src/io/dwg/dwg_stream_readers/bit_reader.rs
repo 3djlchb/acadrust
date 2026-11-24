@@ -174,8 +174,22 @@ impl DwgBitReader {
         self.end_bit.saturating_sub(self.position_in_bits()).max(0)
     }
 
+    /// Whether `bits` more bits can be read. The check every read makes, so
+    /// its common case is kept small enough to inline; a short or broken
+    /// stream takes the cold path, which records why.
     #[inline]
     fn require_bits(&self, bits: usize) -> bool {
+        let position = self.position_in_bits();
+        let remaining = self.end_bit.saturating_sub(position);
+        if position >= 0 && remaining >= 0 && bits as u64 <= remaining as u64 && !self.has_error() {
+            return true;
+        }
+        self.require_bits_cold(bits)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn require_bits_cold(&self, bits: usize) -> bool {
         if self.has_error() {
             return false;
         }
@@ -1276,6 +1290,32 @@ mod tests {
         let dwg = writer.version();
         let data = writer.into_bytes();
         DwgBitReader::new(data, dwg, dxf)
+    }
+
+    #[test]
+    fn test_reads_stop_exactly_at_the_stream_end() {
+        let dwg = DwgVersion::from_dxf_version(DxfVersion::AC1015).unwrap();
+        let mut r = DwgBitReader::new(vec![0b1010_1100, 0xFF], dwg, DxfVersion::AC1015);
+        r.set_end_bit(12);
+        assert_eq!(r.read_2bits(), 0b10);
+        assert_eq!(r.read_byte(), 0b1011_0011); // bits 2..10, across the byte
+        assert!(r.read_bit() && r.read_bit()); // bits 10 and 11, the last two
+        assert_eq!(r.remaining_bits(), 0);
+        assert!(r.check_error().is_ok(), "reading up to the end is no error");
+        assert!(!r.read_bit(), "one bit past the end reads nothing");
+        let message = r.check_error().unwrap_err().to_string();
+        assert!(
+            message.contains("at bit 12: requested 1 bits, 0 remain"),
+            "{message}"
+        );
+        // The first error stays, and every later read is refused.
+        r.set_position_in_bits(0);
+        assert!(!r.read_bit());
+        assert!(r
+            .check_error()
+            .unwrap_err()
+            .to_string()
+            .contains("at bit 12"));
     }
 
     #[test]
