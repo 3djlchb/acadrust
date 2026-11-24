@@ -269,6 +269,22 @@ fn validate_unknown_records(document: &CadDocument) -> Result<()> {
         }
     }
     for object in document.objects.values() {
+        if let crate::objects::ObjectType::Associative(object) = object {
+            if let crate::objects::AssociativeData::EdgeActionParam(edge) = &object.data {
+                // Native R2004 implicit curve scalars are verified only in
+                // their source version. Decoding must not silently permit an
+                // unverified modern representation.
+                if object.source_version == Some(DxfVersion::AC1018)
+                    && document.version != DxfVersion::AC1018
+                    && edge.has_implicit_r2004_curve_scalars()
+                {
+                    return Err(DxfError::NotImplemented(format!(
+                        "Cannot promote R2004 associative curve {} to DWG {:?}: implicit final scalars are not validated for this version",
+                        object.handle, document.version
+                    )));
+                }
+            }
+        }
         if let crate::objects::ObjectType::Arch(object) = object {
             if object.raw_dwg_data.is_none()
                 || object

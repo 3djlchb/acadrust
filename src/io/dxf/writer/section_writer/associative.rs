@@ -453,6 +453,14 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
     }
 
     fn write_assoc_parameter_body(&mut self, value: &AssocParamBasedActionBody) -> Result<()> {
+        self.write_assoc_parameter_body_layout(value, true)
+    }
+
+    fn write_assoc_parameter_body_layout(
+        &mut self,
+        value: &AssocParamBasedActionBody,
+        has_empty_value_tail: bool,
+    ) -> Result<()> {
         if value.version == 0
             && value.minor == 0
             && value.dependencies.is_empty()
@@ -471,7 +479,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         }
         self.writer.write_i32(90, value.marker)?;
         self.writer.write_i32(90, value.values.len() as i32)?;
-        if value.values.is_empty() {
+        if value.values.is_empty() && has_empty_value_tail {
             self.writer.write_i32(90, value.empty_value_marker)?;
             self.writer.write_handle(330, value.dependency)?;
         }
@@ -483,7 +491,15 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
 
     fn write_assoc_surface(&mut self, value: &AssocSurfaceActionBody) -> Result<()> {
         self.write_assoc_action_body(&value.action_body)?;
-        self.write_assoc_parameter_body(&value.parameter_body)?;
+        self.write_assoc_parameter_body_layout(
+            &value.parameter_body,
+            !(self.dxf_version == crate::types::DxfVersion::AC1018
+                && value.kind == AssocSurfaceActionKind::Plane
+                && value.parameter_body.version == 0
+                && value.parameter_body.minor == 0
+                && value.parameter_body.empty_value_marker == 0
+                && value.parameter_body.dependency.is_null()),
+        )?;
         self.writer.write_subclass("AcDbAssocSurfaceActionBody")?;
         self.writer.write_i32(90, value.surface_body.version)?;
         self.writer
@@ -522,7 +538,9 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         }
         match value.kind {
             AssocSurfaceActionKind::Extend => self.writer.write_byte(280, value.option)?,
-            AssocSurfaceActionKind::Offset => self.writer.write_bool(290, value.flags[0])?,
+            AssocSurfaceActionKind::Offset | AssocSurfaceActionKind::Revolved => {
+                self.writer.write_bool(290, value.flags[0])?
+            }
             AssocSurfaceActionKind::Trim => {
                 self.writer.write_bool(290, value.flags[0])?;
                 self.writer.write_bool(290, value.flags[1])?;
@@ -771,6 +789,18 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         &mut self,
         object: &AssociativeObject,
     ) -> Result<()> {
+        if object.source_version == Some(crate::types::DxfVersion::AC1018)
+            && self.dxf_version != crate::types::DxfVersion::AC1018
+        {
+            if let AssociativeData::EdgeActionParam(edge) = &object.data {
+                if edge.has_implicit_r2004_curve_scalars() {
+                    return Err(crate::error::DxfError::NotImplemented(format!(
+                        "Cannot promote R2004 associative curve {} to DXF {:?}: implicit final scalars are not validated for this version",
+                        object.handle, self.dxf_version
+                    )));
+                }
+            }
+        }
         self.write_assoc_header(object)?;
         match &object.data {
             AssociativeData::Unknown => {}

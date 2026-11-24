@@ -982,6 +982,26 @@ pub struct AssocEdgeActionParam {
     pub curve: Vec<AssocCurveValue>,
 }
 
+impl AssocEdgeActionParam {
+    /// Native R2004 curve layouts whose implicit final scalars have only
+    /// been validated in that version. Both writers share the refusal rule.
+    pub(crate) fn has_implicit_r2004_curve_scalars(&self) -> bool {
+        (self.action_type == 17 && self.curve.len() == 7)
+            || (self.action_type == 47
+                && self.curve.len() == 29
+                && self.curve.first() == Some(&AssocCurveValue::Int(4))
+                && self.curve[1..].chunks_exact(7).all(|part| {
+                    matches!(part[0], AssocCurveValue::Int(11))
+                        && part[1..4]
+                            .iter()
+                            .all(|v| matches!(v, AssocCurveValue::Point(_)))
+                        && part[4..]
+                            .iter()
+                            .all(|v| matches!(v, AssocCurveValue::Real(_)))
+                }))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AssocCurveValue {

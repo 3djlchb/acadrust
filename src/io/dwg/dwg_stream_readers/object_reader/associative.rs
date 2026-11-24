@@ -21,7 +21,20 @@ fn read_edge_curve(
                 out.push(point(reader));
             }
             let scalar_count = if curve_type == 11 { 4 } else { 5 };
-            for _ in 0..scalar_count {
+            for index in 0..scalar_count {
+                // Native R2004 Surface ellipses can end after the two radii
+                // and two angles. Only that complete terminal form omits
+                // the fifth scalar; partial values and nested curves must
+                // still fail instead of manufacturing a missing value.
+                if curve_type == 17
+                    && index == 4
+                    && depth == 0
+                    && reader.dxf_version() == DxfVersion::AC1018
+                    && !reader.has_error()
+                    && reader.main_remaining_bits() == 0
+                {
+                    break;
+                }
                 out.push(real(reader));
             }
         }
@@ -59,6 +72,39 @@ fn read_edge_curve(
         }
         _ => {}
     }
+}
+
+// Native R2004 Surface records store four circular arcs with three scalars
+// each. Probe a clone and accept only this complete, flat, bounded layout;
+// modern/explicit fourth scalars keep the ordinary parser. Retain the stored
+// values rather than inserting the implicit zero exposed by native entget.
+fn read_r2004_four_arc_composite(
+    reader: &DwgMergedReader,
+) -> Option<(DwgMergedReader, Vec<AssocCurveValue>)> {
+    if reader.dxf_version() != DxfVersion::AC1018 || reader.has_error() {
+        return None;
+    }
+    let mut candidate = reader.clone();
+    if candidate.read_bit_long() != 4 {
+        return None;
+    }
+    let mut curve = vec![AssocCurveValue::Int(4)];
+    for _ in 0..4 {
+        if candidate.read_bit_long() != 11 {
+            return None;
+        }
+        curve.push(AssocCurveValue::Int(11));
+        for _ in 0..3 {
+            curve.push(AssocCurveValue::Point(candidate.read_3bit_double()));
+        }
+        for _ in 0..3 {
+            curve.push(AssocCurveValue::Real(candidate.read_bit_double()));
+        }
+    }
+    if candidate.has_error() || candidate.main_remaining_bits() != 0 {
+        return None;
+    }
+    Some((candidate, curve))
 }
 
 fn handle(reader: &mut DwgMergedReader) -> Handle {
@@ -291,6 +337,15 @@ fn read_parameter_body(
     version: DwgVersion,
     dxf_version: DxfVersion,
 ) -> AssocParamBasedActionBody {
+    read_parameter_body_layout(reader, version, dxf_version, true)
+}
+
+fn read_parameter_body_layout(
+    reader: &mut DwgMergedReader,
+    version: DwgVersion,
+    dxf_version: DxfVersion,
+    has_empty_value_tail: bool,
+) -> AssocParamBasedActionBody {
     if version.r2013_plus(dxf_version) {
         return AssocParamBasedActionBody::default();
     }
@@ -300,7 +355,7 @@ fn read_parameter_body(
     let dependencies = read_handles(reader, count);
     let marker = reader.read_bit_long();
     let value_count = safe_count(reader.read_bit_long(), reader);
-    let (empty_value_marker, dependency) = if value_count == 0 {
+    let (empty_value_marker, dependency) = if value_count == 0 && has_empty_value_tail {
         (reader.read_bit_long(), handle(reader))
     } else {
         (0, Handle::NULL)
@@ -353,11 +408,38 @@ fn read_surface_action(
     dxf_version: DxfVersion,
     kind: AssocSurfaceActionKind,
 ) -> AssocSurfaceActionBody {
+    if dxf_version == DxfVersion::AC1018 && kind == AssocSurfaceActionKind::Plane {
+        let mut candidate = reader.clone();
+        let value = read_surface_action_layout(&mut candidate, version, dxf_version, kind, false);
+        if !candidate.has_error()
+            && candidate.main_remaining_bits() == 0
+            // Handle references are whole bytes; only final byte-alignment
+            // padding may remain in the bit-shifted R2004 handle stream.
+            && candidate.handle_remaining_bits() < 8
+            && value.parameter_body.version == 0
+            && value.parameter_body.minor == 0
+            && value.parameter_body.values.is_empty()
+        {
+            *reader = candidate;
+            return value;
+        }
+    }
+    read_surface_action_layout(reader, version, dxf_version, kind, true)
+}
+
+fn read_surface_action_layout(
+    reader: &mut DwgMergedReader,
+    version: DwgVersion,
+    dxf_version: DxfVersion,
+    kind: AssocSurfaceActionKind,
+    has_empty_value_tail: bool,
+) -> AssocSurfaceActionBody {
     let action_body = read_action_body(reader);
-    let parameter_body = read_parameter_body(reader, version, dxf_version);
-    // An R2004 plane-surface action stores the action and parameter bodies
-    // only. The surface-body dependency handle and the path/class fields are
-    // absent, and reading them walks off the end of the record.
+    // Native R2004 plane actions omit the empty-value trailer. Consuming
+    // it steals the surface-body version and dependency from the next layer.
+    let parameter_body =
+        read_parameter_body_layout(reader, version, dxf_version, has_empty_value_tail);
+    // A genuine missing surface tail remains a separate bounded legacy form.
     let has_surface_tail = reader.main_remaining_bits() >= 8
         && reader.handle_remaining_bits() >= 8
         && !reader.has_error();
@@ -1219,7 +1301,15 @@ pub fn read_associative_data(
                 _ => AssocSubcurveKind::None,
             };
             let mut curve = Vec::new();
-            read_edge_curve(reader, action_type, &mut curve, 0);
+            let legacy = (action_type == 47)
+                .then(|| read_r2004_four_arc_composite(reader))
+                .flatten();
+            if let Some((end, stored_curve)) = legacy {
+                *reader = end;
+                curve = stored_curve;
+            } else {
+                read_edge_curve(reader, action_type, &mut curve, 0);
+            }
             AssociativeData::EdgeActionParam(AssocEdgeActionParam {
                 single_dependency,
                 parameter,
