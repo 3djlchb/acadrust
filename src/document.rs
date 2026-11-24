@@ -1236,6 +1236,51 @@ pub struct SummaryInfo {
     pub custom_properties: Vec<(String, String)>,
 }
 
+/// What the DWG `AppInfo` section (R2004+) says about the program that
+/// wrote the file: the section's name, the program's version, a comment,
+/// and its product information, an XML element such as
+/// `<ProductInformation name="AutoCAD" build_version="..." .../>`.
+/// Read so that a reader can tell which program made a drawing; written
+/// back as the document holds it, or as AcadRust's own when it holds none.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AppInfo {
+    pub name: String,
+    pub version: String,
+    pub comment: String,
+    pub product: String,
+}
+
+impl AppInfo {
+    /// The value of attribute `key` of the product information XML, such
+    /// as `name` or `build_version`, spaces around its `=` allowed and its
+    /// quotes escaped or not (AutoCAD writes `name =\"AutoCAD\"`); None
+    /// when it has none.
+    pub fn product_attribute(&self, key: &str) -> Option<String> {
+        let xml = self.product.replace("\\\"", "\"");
+        let mut from = 0;
+        while let Some(at) = xml[from..].find(key) {
+            let start = from + at;
+            from = start + key.len();
+            // A whole attribute name, not the end of a longer one.
+            let before = xml[..start].chars().next_back();
+            if !before.is_some_and(|c| c.is_whitespace() || c == '<') {
+                continue;
+            }
+            let rest = xml[from..].trim_start();
+            let Some(rest) = rest.strip_prefix('=') else {
+                continue;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix('"') else {
+                continue;
+            };
+            let end = rest.find('"')?;
+            return Some(rest[..end].to_string());
+        }
+        None
+    }
+}
+
 /// A CAD document containing all drawing data
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -1345,6 +1390,10 @@ pub struct CadDocument {
     /// Document summary information (Author, Title, Subject, …) from the DWG
     /// SummaryInfo section. Backs the Document-category dynamic-text fields.
     pub summary_info: SummaryInfo,
+
+    /// What the DWG AppInfo section says about the program that wrote the
+    /// file; None when it has none (DXF, DWG before R2004, or unreadable).
+    pub app_info: Option<AppInfo>,
 
     /// Filesystem path the document was read from, when known (set by the DWG /
     /// DXF file readers). Backs the `Filename` / `FilePath` dynamic-text fields.
@@ -1604,6 +1653,7 @@ impl CadDocument {
             block_representations: HashMap::new(),
             fields: HashMap::new(),
             summary_info: SummaryInfo::default(),
+            app_info: None,
             source_path: None,
             dgn_ls_definitions: HashMap::new(),
             dgn_ls_components: HashMap::new(),

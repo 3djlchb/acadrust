@@ -1777,7 +1777,7 @@ fn write_ac18<W: Write + Seek>(
     )?;
 
     // ── Section: AppInfo ──
-    let app_info_data = app_info_writer::write_app_info(version);
+    let app_info_data = app_info_writer::write_app_info(version, document.app_info.as_ref());
     fhw.add_section(
         output,
         section_names::APP_INFO,
@@ -1936,7 +1936,7 @@ fn write_ac21_impl<W: Write + Seek>(
     fhw.add_section(output, section_names::PREVIEW, &preview_data)?;
 
     // AppInfo
-    let app_info_data = app_info_writer::write_app_info(version);
+    let app_info_data = app_info_writer::write_app_info(version, document.app_info.as_ref());
     fhw.add_section(output, section_names::APP_INFO, &app_info_data)?;
 
     // FileDepList

@@ -188,6 +188,8 @@ impl<'a> SemanticInventoryV1<'a> {
             block_representations: _,
             fields: _,
             summary_info,
+            // Who wrote the file, not what it holds.
+            app_info: _,
             source_path: _,
             dgn_ls_definitions: _,
             dgn_ls_components: _,

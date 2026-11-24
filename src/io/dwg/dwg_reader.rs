@@ -870,6 +870,93 @@ fn decode_block_units_xdata(document: &mut crate::document::CadDocument) {
     }
 }
 
+/// Parse the decompressed `AcDb:AppInfo` section (R2004+): a class version,
+/// the section's name, a count, then the version, comment and product
+/// strings, each after a 16-byte checksum. R2007 and later write the
+/// strings as UTF-16 (TU), R2004 as 8-bit (TV); either is tried, the one
+/// that reads whole and names the section taken. None when neither does.
+fn parse_app_info(buf: &[u8]) -> Option<crate::document::AppInfo> {
+    fn take<'a>(cur: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        if cur.len() < n {
+            return None;
+        }
+        let (head, rest) = cur.split_at(n);
+        *cur = rest;
+        Some(head)
+    }
+    fn text(cur: &mut &[u8], wide: bool) -> Option<String> {
+        let count = u16::from_le_bytes(take(cur, 2)?.try_into().ok()?) as usize;
+        let s = if wide {
+            let bytes = take(cur, count.checked_mul(2)?)?;
+            let (pairs, _) = bytes.as_chunks::<2>();
+            let units: Vec<u16> = pairs.iter().map(|&c| u16::from_le_bytes(c)).collect();
+            String::from_utf16(&units).ok()?
+        } else {
+            take(cur, count)?.iter().map(|&b| b as char).collect()
+        };
+        Some(s.trim_end_matches('\0').to_string())
+    }
+    fn layout(buf: &[u8], wide: bool) -> Option<crate::document::AppInfo> {
+        let mut cur = buf;
+        take(&mut cur, 4)?; // class version
+        let name = text(&mut cur, wide)?;
+        take(&mut cur, 4)?; // string count
+        let mut strings = [String::new(), String::new(), String::new()];
+        for s in &mut strings {
+            take(&mut cur, 16)?; // checksum
+            *s = text(&mut cur, wide)?;
+        }
+        let [version, comment, product] = strings;
+        (name.starts_with("AppInfo") || product.contains('<')).then_some(crate::document::AppInfo {
+            name,
+            version,
+            comment,
+            product,
+        })
+    }
+    layout(buf, true).or_else(|| layout(buf, false))
+}
+
+#[cfg(test)]
+mod app_info_tests {
+    use super::parse_app_info;
+
+    /// AppInfo's bytes with 8-bit (TV) strings, as R2004 writes them.
+    fn narrow(strings: [&str; 4]) -> Vec<u8> {
+        let mut out = 2u32.to_le_bytes().to_vec();
+        let text = |out: &mut Vec<u8>, s: &str| {
+            out.extend((s.len() as u16).to_le_bytes());
+            out.extend(s.bytes());
+        };
+        text(&mut out, strings[0]);
+        out.extend(3u32.to_le_bytes());
+        for s in &strings[1..] {
+            out.extend([0u8; 16]);
+            text(&mut out, s);
+        }
+        out
+    }
+
+    #[test]
+    fn r2004_s_narrow_strings_are_read_and_garbage_is_none() {
+        let bytes = narrow(["AppInfoDataList", "16.0", "A comment", "<P name=\"X\"/>"]);
+        let info = parse_app_info(&bytes).expect("narrow strings read");
+        assert_eq!(
+            (
+                info.name.as_str(),
+                info.version.as_str(),
+                info.comment.as_str()
+            ),
+            ("AppInfoDataList", "16.0", "A comment")
+        );
+        assert_eq!(info.product_attribute("name").as_deref(), Some("X"));
+        // Cut short, or naming nothing it should: none.
+        assert_eq!(parse_app_info(&bytes[..bytes.len() - 3]), None);
+        assert_eq!(parse_app_info(&narrow(["Other", "1", "c", "no xml"])), None);
+        assert_eq!(parse_app_info(&[]), None);
+    }
+}
+
 /// Parse the decompressed `AcDb:SummaryInfo` section (R2004+): eight fixed
 fn parse_summary_info(
     buf: &[u8],
@@ -1636,6 +1723,9 @@ impl<R: Read + Seek> DwgReader<R> {
                 .unwrap_or(true);
             let encoding = crate::io::dxf::code_page::encoding_from_dwg_code_page(info.code_page);
             document.summary_info = parse_summary_info(&buf, utf16, encoding);
+        }
+        if let Ok(buf) = self.get_section_buffer("AcDb:AppInfo", &info) {
+            document.app_info = parse_app_info(&buf);
         }
 
         // R2000/R14 down-saved gradient hatches store their gradient in the
