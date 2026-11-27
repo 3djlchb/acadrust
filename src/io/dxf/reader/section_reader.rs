@@ -3939,6 +3939,21 @@ impl<'a> SectionReader<'a> {
                             block_entities.push(EntityType::Body(entity));
                         }
                     }
+                    // As the ENTITIES section reads them (`read_entities`): a
+                    // block's lights and surfaces are not custom entities.
+                    "LIGHT" => {
+                        if let Some(entity) = self.read_light_entity()? {
+                            block_entities.push(EntityType::Light(Box::new(entity)));
+                        }
+                    }
+                    "SURFACE" | "PLANESURFACE" | "EXTRUDEDSURFACE" | "LOFTEDSURFACE"
+                    | "REVOLVEDSURFACE" | "SWEPTSURFACE" | "NURBSURFACE" => {
+                        if let Some(entity) =
+                            self.read_surface_entity(&pair.value_string, document.version)?
+                        {
+                            block_entities.push(EntityType::Surface(Box::new(entity)));
+                        }
+                    }
                     "ACAD_TABLE" | "TABLE" => {
                         if let Some(entity) = self.read_table_entity()? {
                             block_entities.push(EntityType::Table(Box::new(entity)));
