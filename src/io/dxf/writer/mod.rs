@@ -3,8 +3,8 @@
 mod binary_writer;
 mod r12;
 mod section_writer;
-mod stream_writer;
 mod table_roundtrip;
+mod stream_writer;
 mod text_writer;
 
 pub use binary_writer::DxfBinaryWriter;
@@ -37,7 +37,65 @@ pub(crate) fn dxf_skips_arch_entity(entity: &EntityType) -> bool {
             .is_none_or(|graphics| graphics.is_empty())
 }
 
-/// One Arch record a non-R12 DXF save does not write.
+/// Discards the output and counts the records (group 0) written in the
+/// BLOCKS, ENTITIES and OBJECTS sections, keyed by upper-case DXF name.
+#[derive(Default)]
+struct ClassCountWriter {
+    counts: std::collections::HashMap<String, i32>,
+    section_start: bool,
+    counting: bool,
+}
+
+impl DxfStreamWriter for ClassCountWriter {
+    fn write_string(&mut self, code: i32, value: &str) -> Result<()> {
+        if code == 2 && self.section_start {
+            self.counting = matches!(value, "BLOCKS" | "ENTITIES" | "OBJECTS");
+        }
+        if code == 0 {
+            self.section_start = value == "SECTION";
+            if value == "ENDSEC" {
+                self.counting = false;
+            } else if self.counting {
+                *self.counts.entry(value.to_ascii_uppercase()).or_insert(0) += 1;
+            }
+        } else if code != 2 {
+            self.section_start = false;
+        }
+        Ok(())
+    }
+    fn write_xrecord_string(&mut self, code: i32, value: &str) -> Result<()> {
+        self.write_string(code, value)
+    }
+    fn write_byte(&mut self, _: i32, _: u8) -> Result<()> {
+        Ok(())
+    }
+    fn write_i16(&mut self, _: i32, _: i16) -> Result<()> {
+        Ok(())
+    }
+    fn write_i32(&mut self, _: i32, _: i32) -> Result<()> {
+        Ok(())
+    }
+    fn write_i64(&mut self, _: i32, _: i64) -> Result<()> {
+        Ok(())
+    }
+    fn write_double(&mut self, _: i32, _: f64) -> Result<()> {
+        Ok(())
+    }
+    fn write_bool(&mut self, _: i32, _: bool) -> Result<()> {
+        Ok(())
+    }
+    fn write_handle(&mut self, _: i32, _: crate::types::Handle) -> Result<()> {
+        Ok(())
+    }
+    fn write_binary(&mut self, _: i32, _: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// One record a DXF save does not write, or writes in another form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DxfOmission {
     /// Handle of the skipped record.
@@ -165,6 +223,39 @@ impl<'a> DxfWriter<'a> {
         architecture_omissions(self.document)
     }
 
+    /// Proxy objects read from DXF whose stored data cannot be decoded back
+    /// into DXF groups. The save writes each as binary data (`70 0`) instead
+    /// of the DXF-format data (`70 1`) it was read as.
+    pub fn proxy_format_substitutions(&self) -> Vec<DxfOmission> {
+        if self.version == Some(crate::types::DxfVersion::AC1009) {
+            return Vec::new();
+        }
+        self.document
+            .objects
+            .iter()
+            .filter_map(|(handle, object)| match object {
+                crate::objects::ObjectType::ProxyObject(proxy)
+                    if proxy.from_dxf
+                        && proxy.dxf_data.is_empty()
+                        && super::proxy_dxf_filer::decode_proxy_dxf_data(
+                            &proxy.payload,
+                            &proxy.text_payload,
+                            &proxy.object_ids,
+                        )
+                        .is_err() =>
+                {
+                    Some(DxfOmission {
+                        handle: *handle,
+                        name: "ACAD_PROXY_OBJECT".to_string(),
+                        reason: "its DXF-format data does not decode; written as binary data (70 0)"
+                            .to_string(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Write to a file
     pub fn write_to_file<P: AsRef<Path>>(&self, path: P) -> Result<()> {
         self.validate_architecture_records()?;
@@ -216,6 +307,8 @@ impl<'a> DxfWriter<'a> {
             let mut stream_writer = DxfTextWriter::new(writer);
             if let Some(encoding) = encoding {
                 stream_writer.set_encoding(encoding);
+            } else if output_version < crate::types::DxfVersion::AC1021 {
+                stream_writer.set_legacy_utf8();
             }
             self.write_dxf(&mut stream_writer, output_version)?;
             stream_writer.flush()?;
@@ -274,7 +367,8 @@ impl<'a> DxfWriter<'a> {
         // so entity layer/linetype lookups miss and reference a name the
         // written table no longer defines (issue #80).
         crate::io::dwg::dwg_writer::prepare_table_keys(&mut prepared);
-        table_roundtrip::prepare(&mut prepared, output_version);
+        // ArqStudioCAD: which tables to project, before upstream's content.
+        let projected_tables = table_roundtrip::tables_to_project(&prepared, output_version);
         // Table entries added after the document was built or read
         // (`Layer::new` + `layers.add`, `AppId::new` + `app_ids.add`) still
         // carry NULL handles. Written as they are, each becomes a `5 / 0`
@@ -285,6 +379,21 @@ impl<'a> DxfWriter<'a> {
             prepared.to_mut().assign_table_entry_handles();
         }
         crate::io::dwg::dwg_writer::prepare_active_viewport_elevation(&mut prepared);
+        crate::objects::prepare_table_style_cell_maps(&mut prepared);
+        crate::objects::prepare_table_style_templates(&mut prepared, true);
+        if output_version >= crate::types::DxfVersion::AC1021 {
+            crate::objects::prepare_table_entity_roundtrip(&mut prepared);
+        }
+        table_roundtrip::project(&mut prepared, &projected_tables);
+        crate::objects::prepare_table_recompose_data(&mut prepared);
+        // Before R2018 a multiline attribute is written the way AutoCAD
+        // down-saves it: one line per attribute plus an ACAD_MLATT record.
+        if (crate::types::DxfVersion::AC1015..crate::types::DxfVersion::AC1032)
+            .contains(&output_version)
+            && super::multiline_attributes::has_multiline_attributes(&prepared)
+        {
+            super::multiline_attributes::split(prepared.to_mut());
+        }
         self.write_prepared_dxf(writer, prepared.as_ref(), output_version)
     }
 
@@ -293,6 +402,26 @@ impl<'a> DxfWriter<'a> {
         writer: &mut W,
         document: &CadDocument,
         output_version: crate::types::DxfVersion,
+    ) -> Result<()> {
+        // CLASSES precedes the records it counts, so count what a dry run
+        // writes. The stored counts are 0 for new drawings and stale after
+        // edits.
+        let class_counts = if output_version >= crate::types::DxfVersion::AC1018 {
+            let mut counter = ClassCountWriter::default();
+            self.write_sections(&mut counter, document, output_version, None)?;
+            Some(counter.counts)
+        } else {
+            None
+        };
+        self.write_sections(writer, document, output_version, class_counts)
+    }
+
+    fn write_sections<W: DxfStreamWriter>(
+        &self,
+        writer: &mut W,
+        document: &CadDocument,
+        output_version: crate::types::DxfVersion,
+        class_counts: Option<std::collections::HashMap<String, i32>>,
     ) -> Result<()> {
         let handle_start = compute_max_handle(document);
         // Count against the version actually emitted, not the one the document
@@ -305,6 +434,10 @@ impl<'a> DxfWriter<'a> {
         let mut section_writer = SectionWriter::new(writer, handle_start, handle_seed);
         section_writer.set_version(output_version);
         section_writer.build_valid_handles(document);
+        section_writer.gather_owned_dictionaries(document);
+        if let Some(counts) = class_counts {
+            section_writer.set_class_instance_counts(counts);
+        }
 
         // Write all sections
         section_writer.write_header(document)?;
@@ -314,6 +447,7 @@ impl<'a> DxfWriter<'a> {
         section_writer.write_entities(document)?;
         section_writer.write_objects(document)?;
         section_writer.write_acdsdata()?;
+        section_writer.write_thumbnail(document)?;
 
         // Write EOF
         writer.write_string(0, "EOF")?;
@@ -343,6 +477,8 @@ impl<'a> DxfWriter<'a> {
             crate::io::dxf::code_page::encoding_from_code_page(&self.document.header.code_page)
         {
             stream_writer.set_encoding(encoding);
+        } else {
+            stream_writer.set_legacy_utf8();
         }
         r12::write_r12(&mut stream_writer, self.document)?;
         stream_writer.flush()?;
@@ -374,8 +510,11 @@ fn count_extra_handles(document: &CadDocument, version: crate::types::DxfVersion
                 {
                     continue;
                 }
-                // Vertices + SEQEND all use allocate_handle()
-                count += polyline.vertices.len() as u64 + 1;
+                // Kept VERTEX/SEQEND handles are reused; only missing ones are allocated
+                count += polyline.vertices.iter().filter(|v| v.handle.is_null()).count() as u64;
+                if polyline.seqend_handle.is_none_or(|h| h.is_null()) {
+                    count += 1;
+                }
             }
             EntityType::Polyline3D(polyline) => {
                 for vertex in &polyline.vertices {

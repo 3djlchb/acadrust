@@ -28,10 +28,13 @@
 //! | `parallel` | Yes | Rayon parallelism for native DWG reading and writing. |
 //! | `serde` | No | Enables `serde::Serialize` and `serde::Deserialize` implementations. |
 //! | `import` | No | Enables STL, COLLADA, OBJ, glTF/GLB, and FBX importers. |
+//! | `render` | No | Enables the display compiler (`render`), which has no GPU dependency. |
+//! | `gpu` | No | Adds the wgpu draw path (`Renderer`, `render_rgba`); implies `render`. |
+//! | `export` | No | Enables GLB export of 3D solids and meshes (`io::export`); implies `render`. |
 //!
 //! ```toml
 //! [dependencies]
-//! acadrust = { version = "0.6.8", features = ["serde", "import"] }
+//! acadrust = { version = "0.6.9", features = ["serde", "import"] }
 //! ```
 //!
 //! Use `default-features = false` to omit acadrust's Rayon dependency and run
@@ -39,7 +42,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! acadrust = { version = "0.6.8", default-features = false }
+//! acadrust = { version = "0.6.9", default-features = false }
 //! ```
 //!
 //! Cargo features are additive, so another dependency can enable `parallel`.
@@ -195,6 +198,7 @@
 //! | [`entities::acis`] | ACIS/SAT/SAB parsing, writing, and primitive builders |
 //! | [`notification`] | Structured parse notifications and recovery counts |
 //! | [`classes::arch`] | ACAD Arch entities, objects, constructors, and edits |
+//! | [`classes::civil`] | Civil 3D class catalog and TIN surface geometry |
 //!
 //! ## File Version Support
 //!
@@ -239,6 +243,7 @@ pub mod notification;
 pub mod objects;
 pub mod plot_style;
 pub mod sheet_set;
+pub mod shx;
 pub mod tables;
 pub mod types;
 pub mod vba;
@@ -257,8 +262,10 @@ pub use types::{
 
 // Re-export entity types
 pub use entities::{
-    Arc, Circle, Ellipse, EmbeddedEntity, Entity, EntityType, Line, LwPolyline, MText, Point,
-    Polyline, ProxyGraphicRecord, ProxyGraphics, ProxyUnicodeText, Spline, Text,
+    Arc, CheckedProxyGraphicRecord, CheckedProxyGraphics, Circle, Ellipse, EmbeddedEntity, Entity,
+    EntityType, Line, LwPolyline, MText, Point, Polyline, ProxyGraphicCommand, ProxyGraphicError,
+    ProxyGraphicErrorReason, ProxyGraphicRecord, ProxyGraphics, ProxyLegacyText,
+    ProxyLegacyTextStyle, ProxyLwPolyline, ProxyStyledUnicodeText, ProxyUnicodeText, Spline, Text,
 };
 
 // Re-export table types
@@ -269,15 +276,16 @@ pub use tables::{
 
 // Re-export document
 pub use document::{
-    AppInfo, BlockGraph, CadDocument, Preview, PreviewFormat, SemanticEntityV1,
-    SemanticInventoryV1, SemanticNodeV1, SemanticObjectV1, SemanticPartV1, SemanticReferenceV1,
+    AppInfo, BlockGraph, CadDocument, FileDependency, HandleReservation, HandleReservationError,
+    HandleReservationIter, Preview, PreviewFormat, SemanticEntityV1, SemanticInventoryV1,
+    SemanticNodeV1, SemanticObjectV1, SemanticPartV1, SemanticReferenceV1,
     SemanticRelationshipKindV1, SemanticTableRecordV1, SolidHistoryGraph,
     SEMANTIC_INVENTORY_VERSION,
 };
 pub use layer_state::{LayerState, LayerStateLayer, LayerStateMask};
 
 // Re-export I/O types
-pub use io::dwg::{DwgReadOptions, DwgReader, DwgWriter, MeshFaceBudget};
+pub use io::dwg::{DwgReadOptions, DwgReader, DwgWriteDiagnostic, DwgWriter, MeshFaceBudget};
 pub use io::dxf::{DxfOmission, DxfReader, DxfReaderConfiguration, DxfWriter};
 pub use io::read::{
     push_read_diagnostic, ReadDiagnostic, ReadOutcome, ReadStage, ReadStats, SourceFormat,
@@ -301,6 +309,9 @@ pub use io::import::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod audit;
+
+#[cfg(feature = "render")]
+pub mod render;
 
 #[cfg(test)]
 mod tests {

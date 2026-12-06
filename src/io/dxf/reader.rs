@@ -211,6 +211,7 @@ impl DxfReader {
         let mut record_stream_read = false;
         let mut stream_completed = false;
         let mut diagnostics = Vec::new();
+        let mut file_classes = Vec::new();
 
         loop {
             let pair = match self.reader.read_pair() {
@@ -307,7 +308,9 @@ impl DxfReader {
                         let decoded_before = decoded_source_records;
                         let result = match section_name.as_str() {
                             "HEADER" => self.read_header_section(&mut document),
-                            "CLASSES" => self.read_classes_section(&mut document),
+                            "CLASSES" => self
+                                .read_classes_section(&mut document)
+                                .map(|classes| file_classes.extend(classes)),
                             "TABLES" => self.read_tables_section(
                                 &mut document,
                                 &mut decoded_source_records,
@@ -333,13 +336,7 @@ impl DxfReader {
                                 &mut diagnostics,
                             ),
                             "ACDSDATA" => self.read_acdsdata_section(&mut document),
-                            "THUMBNAILIMAGE" => {
-                                document.notifications.notify(
-                                    crate::notification::NotificationType::NotImplemented,
-                                    "THUMBNAILIMAGE section skipped",
-                                );
-                                self.skip_section()
-                            }
+                            "THUMBNAILIMAGE" => self.read_thumbnail_section(&mut document),
                             _ => {
                                 // Skip unknown section
                                 self.skip_section()
@@ -389,12 +386,17 @@ impl DxfReader {
         // and repair cross-references.
         document.synchronize_handle_allocator();
         rehandle_colliding_default_entries(&mut document, &default_entry_handles);
+        renumber_proxy_classes(&mut document, &file_classes);
+        add_referenced_missing_layers(&mut document);
         document.resolve_references();
         // Must follow `resolve_references`: handle-less legacy table records
         // (R12 STYLE entries) only receive their handles there, so running this
         // earlier would resolve every reference to a null handle.
         rewire_stale_text_style_references(&mut document);
         rewire_dangling_layout_block_records(&mut document);
+        if document.version < crate::types::DxfVersion::AC1032 {
+            super::multiline_attributes::merge(&mut document);
+        }
         document.ensure_model_layout();
         if document.version == crate::types::DxfVersion::AC1009 {
             let layers: HashMap<_, _> = document
@@ -430,6 +432,7 @@ impl DxfReader {
         document.restore_constraint_vertex_ids();
 
         source_records = source_records.saturating_add(skipped_source_records);
+        crate::objects::restore_table_entity_roundtrip(&mut document, &mut diagnostics);
         let stats = crate::io::read::ReadStats::from_document(
             &document,
             SourceFormat::Dxf,
@@ -455,8 +458,8 @@ impl DxfReader {
         section_reader.read_header(document)
     }
 
-    /// Read the CLASSES section
-    fn read_classes_section(&mut self, document: &mut CadDocument) -> Result<()> {
+    /// Read the CLASSES section; returns the file's class names in order.
+    fn read_classes_section(&mut self, document: &mut CadDocument) -> Result<Vec<String>> {
         let mut section_reader = SectionReader::new(&mut self.reader);
         section_reader.read_classes(document)
     }
@@ -557,6 +560,10 @@ impl DxfReader {
         diagnostics: &mut Vec<ReadDiagnostic>,
     ) {
         *skipped_records = skipped_records.saturating_add(section_reader.skipped_records());
+        for mut warning in section_reader.take_leader_diagnostics() {
+            warning.section = Some(section.into());
+            crate::io::leader_codes::report(&mut document.notifications, diagnostics, warning);
+        }
         for recovery in section_reader.take_recovery_errors() {
             let message = format!("Error reading {} record: {}", section, recovery.message);
             document.notifications.notify(
@@ -685,6 +692,28 @@ impl DxfReader {
         Ok(())
     }
 
+    /// The drawing's preview: group 90 is its byte count, the 310 groups
+    /// carry the image (a DIB without its file header, or a PNG).
+    fn read_thumbnail_section(&mut self, document: &mut CadDocument) -> Result<()> {
+        let mut data = Vec::new();
+        while let Some(pair) = self.reader.read_pair()? {
+            match pair.code {
+                0 if pair.value_string == "ENDSEC" => break,
+                310 => section_reader::append_hex_bytes(&mut data, &pair.value_string),
+                _ => {}
+            }
+        }
+        if !data.is_empty() {
+            let format = if data.starts_with(b"\x89PNG") {
+                crate::document::PreviewFormat::Png
+            } else {
+                crate::document::PreviewFormat::Bmp
+            };
+            document.preview = Some(crate::document::Preview { format, data });
+        }
+        Ok(())
+    }
+
     /// Skip the current section
     fn skip_section(&mut self) -> Result<()> {
         while let Some(pair) = self.reader.read_pair()? {
@@ -721,6 +750,49 @@ fn snapshot_default_entry_handles(document: &CadDocument) -> HashMap<(&'static s
     snapshot!("vx_table", document.vx_table);
     snapshot!("block_records", document.block_records);
     map
+}
+
+/// Turns the class numbers of proxies read from DXF into numbers of the
+/// document's class table.
+///
+/// A DXF proxy entity or object names its class by `500 + index` of the
+/// class in the file's CLASSES section (`file_classes`). The reader merges
+/// the file's classes into the default table by name, so a file class sits
+/// at another place in the document: its number there is found by name. A
+/// number naming no class of the file becomes 0 (no class); numbers below
+/// 500 name no class and are kept.
+fn renumber_proxy_classes(document: &mut CadDocument, file_classes: &[String]) {
+    let numbers: Vec<i32> = file_classes
+        .iter()
+        .map(|name| {
+            document
+                .classes
+                .get_by_name(name)
+                .filter(|_| !name.is_empty())
+                .map_or(0, |class| i32::from(class.class_number))
+        })
+        .collect();
+    let document_number = |class_id: &mut i32| {
+        if *class_id >= 500 {
+            *class_id = usize::try_from(*class_id - 500)
+                .ok()
+                .and_then(|index| numbers.get(index))
+                .copied()
+                .unwrap_or(0);
+        }
+    };
+    for entity in document.entities_mut_keep_raw() {
+        if let EntityType::Extended(extended) = entity {
+            if let crate::entities::ExtendedEntityData::Proxy(proxy) = &mut extended.data {
+                document_number(&mut proxy.class_id);
+            }
+        }
+    }
+    for object in document.objects.values_mut() {
+        if let crate::objects::ObjectType::ProxyObject(proxy) = object {
+            document_number(&mut proxy.class_id);
+        }
+    }
 }
 
 /// Re-handle surviving `initialize_defaults()` entries whose handles the
@@ -942,6 +1014,25 @@ fn rewire_dangling_layout_block_records(document: &mut CadDocument) {
     }
 }
 
+/// A DXF may put entities on layers its LAYER table does not list; AutoCAD
+/// creates those layers on import. Add each as a default layer so the name
+/// survives a DWG save, where layers are referenced by handle (issue #763).
+fn add_referenced_missing_layers(document: &mut CadDocument) {
+    let mut missing: Vec<String> = Vec::new();
+    for entity in document.entities.iter() {
+        let name = entity.common().layer.trim();
+        if !name.is_empty()
+            && !document.layers.contains(name)
+            && !missing.iter().any(|m| m.eq_ignore_ascii_case(name))
+        {
+            missing.push(name.to_string());
+        }
+    }
+    for name in missing {
+        let _ = document.layers.add(crate::tables::Layer::new(name));
+    }
+}
+
 /// Re-point text-style handles on default records that no longer resolve to a
 /// text style.
 ///
@@ -952,8 +1043,8 @@ fn rewire_dangling_layout_block_records(document: &mut CadDocument) {
 /// has since given to an unrelated record - e.g. the ByBlock linetype - and the
 /// writer emits a `340`/`342` that consumers resolve to the wrong table
 /// (issues #64 and #68). Re-point such stale handles at the file's text style
-/// of the same name.
-fn rewire_stale_text_style_references(document: &mut CadDocument) {
+/// of the same name. The DWG reader seeds the same defaults and runs this too.
+pub(crate) fn rewire_stale_text_style_references(document: &mut CadDocument) {
     let text_style_handles: std::collections::HashSet<u64> = document
         .text_styles
         .iter()

@@ -1,5 +1,503 @@
 ## Changelog
 
+### Unreleased
+
+- **A public reader for compiled SHX files** - `acadrust::shx` reads compiled shape, font and big font files (`shapes 1.0`, `shapes 1.1`, `unifont 1.0`, `bigfont 1.0`) from bytes into glyphs of pen-up and pen-down strokes with arcs kept as arcs, in font units. Every limit (file size, glyph count, glyph code bytes, subshape depth, strokes and codes per glyph) is a typed `ShxError`. (#984)
+
+- **Fix: a CTB header's announced text length is limited** - a header announcing more than 4 MiB of text is refused as soon as it is read, with the announced length and the limit in the error, before anything is inflated. A real table is about 90 KB. The 64 MiB cap on the inflated size stays. (#995)
+
+- **Civil TIN: `UseLast` gives an earlier breakline's endpoint on a later line the later line's elevation** - when an earlier line ends on (rather than crosses) a later one, `TinCrossingElevation::UseLast` now sets the shared vertex to the later line's elevation there, as Civil 3D 2027 does. (#982)
+
+- **Fix: the GEOMAPIMAGE class is declared the way a real drawing declares it** - the class table now says `AcDbGeoMap` / `AcGeolocationObj`, proxy flags 1, entity, instead of `AcDbGeomapImage` / `ObjectDBX Classes` with no flags. The crate still models the record as a class object, so a DWG written with such an object in it declares the class as an object, otherwise it would not read back. The map picture entity itself is still not read. (#981)
+
+- **Proxy graphics: more typed records, limits and an any-class accessor** - the checked decoder now types the mesh, shell, xline, ray, lwpolyline (`ProxyLwPolyline`), plot style name, clip push and pop and second transform push records, refuses saved graphics past `MAX_PROXY_GRAPHICS_BYTES`, `MAX_PROXY_GRAPHICS_RECORDS` or `MAX_PROXY_TRANSFORM_DEPTH` with a typed error, and `EntityType::proxy_graphics_bytes` / `checked_proxy_graphics` reach the saved graphics of an entity whatever its class. (#983)
+
+- **Civil: the general segment label's figure-target form** - The #881
+  writer's extension branch: `add_general_segment_label` now takes a
+  survey figure (`AECC_SVFIGURE`) — and a feature line on a drawing
+  whose labels carry the figure form (Grading-6/7/8) — writing the
+  2026-12-02 enumeration map's corrected +78 frame: no distance word
+  (the DIST slot carries the label's anchor-point X, an anchor-point Y
+  follows, the tail scaffold run widens to 174 bits — the form marker
+  the writer selects on). The ratio's enumeration is the mapped rule:
+  the labeled figure's cached traverse segments (`SvFigureCurveCache`,
+  the satellite's vertex run minus one, closure segment included),
+  0-based, the fraction a fraction of the segment's arc length; the
+  anchor point is the point at that fraction of that segment. The
+  corpus proves the branch to the bit: all 44 resolvable attached
+  records (the map's four drawings plus Grading-6's pair; the two
+  dangling Survey-5B labels refuse) re-encode bit-exact through the
+  fully typed path — the writer's interpolation equals the stored
+  anchor to the bit on every one (env-gated behind
+  `ACADRUST_CIVIL_TUTORIALS_DIR`; no corpus byte ships in the tree).
+  All 44 labels sit on straight segments, so the arc branch stays the
+  standard bulge geometry, flagged as unverified against a stored
+  anchor. Refused, named: the two dangling records (their labeled
+  figure erased — no traverse to derive from), the figure form's
+  inserted-run states (the 82/84/124/168/210-bit post-placement edits;
+  the #518 pattern), ratio indices outside the cached traverse, and
+  non-finite stations. The reader (`general_segment_body`) decodes the
+  form (`GeneralSegmentBody::FigureAttached`); the DIST-form path is
+  unchanged.
+
+- **Civil: the surface profile's offset-sampled chain reads (kind 5)** -
+  The #808 reader's follow-up form: the 104 refusing `AECC_PROFILE`
+  records keep 10 kind-5 offset-sampled surface profiles ("EG - Surface -
+  -25.000 (4)", one per Profile-N tutorial drawing) whose chains now
+  decode. The kind-5 section shares the kind-7 grammar (class keys,
+  138-bit stamp, `BL 5`, `5 x BD` — the fourth the offset, -25 —,
+  `3 x BS`, 10 bits, `BL n`), but the record samples its surface in
+  pieces: where resampling breaks the walk the next fixed-tangent record
+  restarts at the same station with a new elevation (Profile-6C's record:
+  137 records, 13 joints, elevation steps 6.4e-5 to 0.49 ft; twelve
+  joints break the entity link words, one stays linked, so the form keys
+  on the kind word, not the links). `profile::surface_chain` reads both
+  kinds — the chain is every recorded coordinate in order, the landings
+  included (151 points) — and stays `None` on falling stations or joints
+  that move along the station axis. `add_surface_profile_with_chain`
+  writes the form (equal stations are the joints; kind 7 without them)
+  and a decoded record round-trips: the re-emitted section is the
+  recorded record's bits field for field, save the two link words at the
+  one sub-tolerance joint the application keeps linked (named in the
+  capture test). The kind-7 path is bit-identical: the corpus census
+  moves 343 records / 107 chains / 132 design / 104 refusals to
+  343 / 117 / 132 / 94.
+
+- **Civil: the parcel segment label's attached create form writes** -
+  `add_parcel_segment_label` writes the auto-label record
+  (`AECC_PARCEL_SEGMENT_LABEL`) the application's "Add Labels" command
+  hangs on lot lines. The field map came out of running the general
+  segment label's map against the corpus's 581 parcel segment labels:
+  the family head and state word are shared, and every field from the
+  ratio on sits at exactly +81 bits against the general label's offsets
+  (the field spacings are identical: ratio → 254 bits → BD 0.025 → 66 →
+  BD 0.05 → 66 → next field). All 546 attached records of the three
+  auto-label drawings decode: the ratio is a raw BD whose fraction is
+  the lot-line midpoint (0.5 to within f64 rounding — bit-exact 0.5 on
+  the low indexes — and whose integer part is the 0-based lot-line
+  segment index), the 0.025/0.05
+  constants sit at the shifted positions, and two per-record anchor-point
+  BDs follow (the general label's station slot is the label's X here).
+  The three constant windows are bit-identical across all 546 records,
+  and rebuilding a record from its decoded fields reproduces 129 of 129
+  zero-anchor records bit-exactly — that zero-anchor form (state word
+  0x64, 127-bit zeroed anchor run) is the create form written here, an
+  observed application output. The 127-bit anchor run itself is unnamed
+  (103 distinct values over Assembly-1b's 182 records; the application
+  zeroes it on 129), the state word's low bit (0x65, 26 records) is
+  unnamed, and Survey-5B's 35 placed/moved labels (states 0x20-0x2F,
+  variable-length bodies, no 0.025/0.05 constants) do not fit the map
+  and are not written.
+
+- **Civil: the feature-style root records read and write** - The
+  `AECC_FEATURE_STYLE` class's style/name-holding form — the drawing's
+  feature-line style collection, the container-unknowns inventory's U-3
+  (one record per drawing; the recorded 111 were the child-carrying
+  subset, the 50 zero-child ones walked as the satellites' empty form
+  there) — now decodes and writes: the record opens `BS 0x04BE, BL 30`
+  (the inventory's recorded `BL 240, BL 0xA2E000C8` opener was the 40-bit
+  record header read a class word too early), lists its children as
+  0x80000000-flagged collection keys, and carries the container's EMPTY
+  body (no table points, no elements, an empty graph) plus the fixed
+  134-bit closing; the children's handles sit in the reference stream
+  and their GUIDs (32 hex digits each) in the text stream.
+  `feature_style_root` decodes all 161 corpus roots (44 to 3597 bytes,
+  413 children, one root per drawing, every child owner-linked), the
+  forms refuse each other (the site containers keep reading through the
+  shipped topology unchanged, all 548), and `write_feature_style_root`
+  re-encodes a root's main stream bit for bit.
+
+- **Tests: the survey-figure fixtures are hand-built synthetics (the
+  vendor-content ruling)** - The three class-stream fixtures and the
+  three traverse-constant arrays PR #738 shipped — bytes and coordinates
+  extracted from the app-saved svfig captures (`state1.dwg` `0x2647`,
+  `captures.dwg` `0x2643`/`0x2654`) — are replaced with hand-built
+  synthetic streams and made-up traverse values at the same frame
+  shapes (the maintainer's vendor-content ruling, PR #852 review
+  2026-12-01: extracted data cannot redistribute in the repository, the
+  part-catalog precedent). The tests' assertions are unchanged — the
+  writer's bit-exact reproduction of a grammar-conformant record behind
+  the carried context, the BD entry grammar, the BL count word, the
+  frame arithmetic, the reader roundtrips. The bit-exact comparison
+  against the application's own records is preserved as env-gated
+  checks behind `ACADRUST_SVFIG_CAPTURES_DIR` (the capture drawings
+  themselves; skipped without the variable), which pass against the
+  svfig captures: the writer reproduces the TESTFIG1 and LONG-NAME
+  records bit for bit behind the carried context, and CURVED-CAPTURE-1's
+  record reads as the same straight 2D form.
+
+- **Civil: the parcel segment table writer** - `add_segment_table` writes
+  the `AECC_PARCEL_SEGMENT_TABLE` pair the corpus attests: the record
+  opens with the parcel segments' head, schema word and state word 0x27,
+  then carries the recorded body — bit-identical across the five
+  md5-distinct `Labels` drawings, one 2301-bit form for the
+  style-bearing area table and one 2307-bit form for its style-less
+  sibling, selected by the record's own mapped handle stream (style in
+  slot 2 and the sibling in slot 3, or the sibling in slot 4). The pair
+  writes mutual, the recorded lower-handle forward reference included.
+  Survey-5B's one member-row table (state 0x20, a different 2425-bit
+  body, one instance) and the two label families stay unwritten: their
+  bodies are per-record variable (218 distinct bodies across 581
+  `AECC_PARCEL_SEGMENT_LABEL` records; 40 across 80
+  `AECC_GENERAL_SEGMENT_LABEL` records, with the two Grading forms'
+  discriminator unmapped) — a typed writer would have to invent them.
+  The honest stop there is a create-capture runbook: draw one label
+  through the application, save, and diff the written body against the
+  corpus's stored forms.
+
+- **Civil: the sections' stored link chains ruled complete (the swath-edge
+  links)** - A surface section record (`AECC_SECTION`) stores the full
+  `(i, i + 1)` chain over its points, the links touching the points beyond
+  the section's swath included — the extension points where the sampling
+  ran past `LeftOffset`/`RightOffset` to the sample line's edge. The live
+  gate over the nine section carriers (recorded 2026-11-29) proves the
+  application's live `SectionPoints` getter omits exactly those links:
+  every omitted link touches a point outside the section's swath, every
+  reported link stays inside it — zero counterexamples in 52,486 links —
+  with all 110,364 coordinates bit-exact. The reader keeps the stored
+  form unchanged (the ruling, not a decode change) and the module docs
+  carry it; a corridor section record (`AECC_SECTION_CORRIDOR`) stores no
+  point or link geometry at all (`BL 0, BL 0`), matching the live
+  getter's empty collection. Pinned by a corpus gate over the nine
+  carriers: 2,596 full-chain surface records, 893 empty corridor records.
+
+- **Civil: the grading criteria set's carrier is written** -
+  The 2026-12-01 property sweep named the writer gap on the #812
+  grading-group adopt artifact: our written file stores no
+  `AECC_GRADING_CRITERIA_SET` record, so the reference application
+  fabricates its standard `'Standard Set'` criteria set in memory on
+  open, dates it with the NEW session's open time (a fresh reopen read
+  `DateCreated` 21 s before the read), and stores that fabricated date
+  when it saves — while the application-saved and application-native
+  files store fixed dates. `add_grading_criteria_set` writes the
+  application's recorded form: the collection wrapper and set record
+  (380 and 370 main bits), whose streams are bit-identical between the
+  app-saved carrier and the application-native control except the head
+  name tags and the two 56-bit date/author carrier slots; the slots
+  carry the time of writing (milliseconds since the Unix epoch,
+  big-endian — the application reads the stored slot verbatim on
+  reopen), the author strings stay empty (the application rewrites the
+  carrier's date and the authors on its own saves), and the handle
+  streams follow the recorded form. The named-group writer flow does
+  not emit the records: they sit behind `add_grading_criteria_set`
+  alone — the caller's opt-in — so existing callers' output does not
+  change until the application-side reopen leg confirms. Tests pin the
+  written bits (the constant body bit-exact against the recorded form,
+  the slots checked as a fresh write time); the app-saved-vs-written
+  comparison at the carrier offsets resolves outside the slots; the
+  application-side reopen leg is pending host.
+- **Civil: the general segment label writer (the attached form)** -
+  `add_general_segment_label` writes `AECC_GENERAL_SEGMENT_LABEL`
+  (`AeccDbGeneralLabel`) attached to a feature line from typed fields,
+  closing the write side of the #841 label-reader family for the form
+  the 2026-12-01 six-state capture maps: after the shared head, schema
+  word and state word 0x20, the attached body carries the carried
+  scaffold runs, the ratio word (0-based segment index + fraction of
+  the segment's length), the revision and placement bytes (0x2, 0x05),
+  two carried anchor doubles, and the distance word — the station,
+  derived from the target's decoded edge geometry as the sum of the
+  prior segments plus the fraction times this segment's length (the
+  capture's labels verify to the digits: 0.18197... x 100.0 =
+  18.197...; 0.48413... x 75.0 + 250.0 = 286.30988...). The capture's
+  four attached records re-encode bit for bit through the writer (class
+  body and text stream; the distance re-derived from the target's
+  geometry), env-gated behind `ACADRUST_GSL_CAPTURES_DIR` — no captured
+  byte ships in the tree (the vendor-content ruling): the scaffold runs
+  and anchor doubles are carried inputs (the `ClassRun` rule), and the
+  reader (`general_segment_body`) decodes the attached form and
+  classifies the dragged-off/reversed records by their resync-proved
+  inserted widths (104, 146 bits). Refused, named: the inserted forms,
+  and (as of the entry above, superseded) the corpus's figure-form
+  bodies and survey-figure targets, which the enumeration map has since
+  mapped. The live adopt leg is pending-host this round.
+
+- **Civil: the segment label and parcel segment table records read** -
+  The corpus's three untyped label-record families —
+  `AECC_PARCEL_SEGMENT_LABEL`, `AECC_GENERAL_SEGMENT_LABEL`, and
+  `AECC_PARCEL_SEGMENT_TABLE` (the "PSL/PST/GSL" of the labeling round's
+  no-writer list) — now decode: all three open with the parcel segments'
+  head and schema word followed by a one-byte state word, and the record's
+  meaning lives in the handle stream (a label stores the entity it labels
+  — lot line, survey figure, or feature line — its own handle, and the
+  drawing's label collector styles; the table stores its table style, the
+  table it pairs with, and its member rows). `segment_label` and
+  `segment_table` decode all 672 corpus records (581 + 80 + 11 across 15
+  files); the classes are typed `CivilKind::Label`. The label class
+  bodies after the state word are unmapped and read past (the table's
+  recorded form is written by the entry above).
+
+- **Civil: the parcel-site containers' elevation-point tables read** - The
+  site containers of the parcel drawings record their elevation-point
+  table entries in the unmapped "form 15"; it is the parcel-site point
+  form and its frame is the recorded 22/24 frame bit for bit (the form
+  word the only difference — 41/41 recorded entries across the
+  Labels-Parcels, Parcel-1C/1D/2A/2B/2C sites). `topology` now walks
+  those containers' tables (Labels-Parcels `Site`: 13 entries,
+  Parcel-2C `Subdivision A`: 9) and refuses only at the interaction
+  records that follow: those six parcel sites keep NO site graph in the
+  container at all (the `BL 0x80000001` gate word never occurs in the
+  record) — the graph form exists on the parcel sites written as a
+  graph (Parcel-1B: 13 edges, Parcel-1E: 82, Parcel-3A: 80), which read
+  unchanged. Pinned bit for bit on the recorded containers.
+
+### 0.6.9
+
+- **Display compiler and renderer (`render`, feature `render`)** - `compile`
+  turns a `CadDocument` into a camera-independent `Scene`, resolving visual
+  style, layer colour, linetype, and block inserts. Every built-in AutoCAD
+  visual style has a recipe in `StandardVisualStyle`; viewport render modes
+  and named `VisualStyle` objects select them. `Renderer` draws the scene
+  with wgpu, natively and in WebAssembly. ACIS solids, regions, bodies, and
+  surfaces are faceted from their B-rep, including trimmed curved surfaces.
+  Text whose SHX or TrueType file is missing is drawn with the built-in
+  single-stroke font `acadrust.shx` (`assets/fonts`).
+- **GLB export (`io::export::gltf`, feature `export`)** - `export_document`
+  writes the lit fills of a compiled scene (solids, regions, bodies,
+  surfaces, meshes, polyface and polygon meshes) as binary glTF 2.0: one
+  material per layer, colour, and opacity, metre units, Y up, box-projected
+  UVs, and an `ExportReport` of every dropped or fallback entity.
+  `GlbOptions::material_xdata` names materials after a string in the given
+  XDATA applications (`extras.xdataMaterial`, `extras.xdataMaterialSource`).
+  `export_document_by_entity` and `assemble_glb` build node trees, and
+  `split` cuts a fused solid into members along planes.
+- **`dwg2glb`, `render_view`, and `solidtoglb` examples** - `dwg2glb`
+  converts a drawing or a folder of drawings to GLB with a JSON report per
+  drawing; `render_view` is a native pan-and-zoom viewer with entity
+  picking; `solidtoglb` assembles a hardware library's part drawings into
+  one GLB per product variant, with optional member split rules.
+- **Browser viewer (`web/`)** - A WebAssembly harness for the renderer that
+  uses the same compile and draw path as the native viewer. It is not
+  published.
+- **Interchange scene (`io::interchange`, feature `import`)** - A neutral
+  mesh scene (named nodes in a hierarchy, shared meshes with normals, UVs,
+  and material groups, PBR materials, unit and up axis) read straight from
+  STL, OBJ (+MTL), FBX, COLLADA, and glTF / GLB, without a `CadDocument` in
+  between, and written to GLB, glTF (+`.bin`), OBJ (+MTL), binary STL,
+  COLLADA, and ASCII FBX 7.4. With `export`, DWG / DXF go through the GLB
+  export, one node per block insert and one per layer.
+  `scene_to_document` builds a `CadDocument` from a scene.
+- **`meshconv` example** - Any of the formats above to any writable one,
+  with `--units`, `--up`, `--tolerance`, `--progress`, and a JSON report.
+- **`export_document_parts`** - One compile, one GLB per top-level entity,
+  plus the drawing's skipped and fallback entities.
+- **Fix: a plot style's lineweight number picks the table entry before it** - `PlotStyleTable::resolve_lineweight` read entry N of the lineweight list for a style numbered N. The plot style editor lists "Use object lineweight" first and the table's widths after it, so style N now reads entry N - 1: style 1 gives the first width, the last width is reachable, and 0, 255 and a number past the list still keep the object's lineweight.
+- **Survey figures carry their elevation range and traverse** - A survey
+  figure's (`AECC_SVFIGURE`) graphic-image section draws the figure's XY
+  bounding box as a closed rectangle at two elevations (two five-point
+  rings and four vertical corner connectors); the ring elevations are the
+  figure's own. `SurveyFigureGeometry` carries `min_elevation` /
+  `max_elevation` — on the tutorials' survey drawings the live
+  application's `MinElevation` / `MaxElevation` bit for bit — and the
+  `vertices` of the traverse cache the class body ends with (an 8-bit
+  count word, then count x (RD x, RD y, RD z) at a 66-bit stride,
+  right-anchored 17 bits before the class body's end), within the shared
+  solved-point tolerance of the application's `BaseCurve` (x/y a display
+  cache ~250 ulps off, z exact; the arc parameters are not stored, so
+  curved lengths stay the survey engine's).
+- **DXF writer looks extension dictionaries up in linear time** - Each table
+  record that names no extension dictionary had its owner looked up by walking
+  every object of the document, so writing a DXF was quadratic in block records
+  times objects (a 32 MB DWG with 16 027 block records took 11.3 s to write).
+  The writer now gathers the dictionaries' owners once per write
+  (`CadDocument::owned_dictionaries`); `extension_dictionary_handle` is
+  unchanged.
+- **Extended dimensions keep AcDbDimension base groups** - The
+  ARC_DIMENSION and LARGE_RADIAL_DIMENSION reader had no arms for the
+  AcDbDimension insertion point (12), horizontal direction (51) and
+  flip-arrow (74/75) groups, so a DXF read dropped them — including on
+  files the library itself writes.
+- **IMAGE clip mode in DXF** - The DXF writer never emitted group 290,
+  so an image clipped to the inside of its boundary reverted to clipping
+  the outside on every save. `290` (0 = outside, 1 = inside) is now
+  written after the clip boundary vertices for R2010 (AC1024) and later,
+  matching the version gate on the DWG stream's clip-inverted bit.
+- **MULTILEADER text attachment point** - The field (DXF group 179 on the
+  entity, group 171 in the context data) holds the MTEXT attachment point,
+  values 1 to 9. It was modeled as left/center/right only, so a legitimate
+  value such as 5 (middle center, which AutoCAD writes) read with an
+  `unknown-leader-enum` warning and round-tripped as 2.
+  `TextAttachmentPointType` now covers `TopLeft` to `BottomRight`; the former
+  `Left`/`Center`/`Right` variants are `TopLeft`/`TopCenter`/`TopRight`.
+
+- **DXF-format proxy entities** - An `ACAD_PROXY_ENTITY` whose original
+  data format is DXF (`70 1`) carries the entity's own DXF groups after
+  the header. The reader kept only binary data and let those groups' own
+  `70`/`90` overwrite the header; the writer then emitted `70 0` with
+  binary `93`/`161`/`310` data, so a DXF round trip lost the data. The
+  groups are now kept verbatim (`ProxyEntityData::dxf_data`) and written
+  back as they are, as `ACAD_PROXY_OBJECT` already does.
+
+- **AutoCAD 2010 view-rep standard** - `ACDBVIEWREPSTANDARD` stores five
+  values before R2013 and six from R2013; the DWG reader and writer now
+  use the count the drawing's version stores.
+
+- **Section size limit as a read option** -
+  `DwgReadOptions::max_section_bytes` (`with_max_section_bytes`) replaces
+  the fixed 1 GiB bound on one decompressed section. Large drawings can
+  exceed it: a 424 MB AC1032 file with 10,000 proxy entities has an
+  `AcDb:AcDbObjects` section of about 1.25 GB and read as an empty
+  document (diagnostic `objects-extract-failed`). The default stays
+  1 GiB; `max_decompressed_bytes` still caps the whole read.
+
+- **3DSOLID wire transform scale** - The scale in a wire's transform is
+  one BD (uniform scale), not a 3BD. Wireframes whose wires carry a
+  transform now decode in step with the stream, where reading the scale
+  as three values pushed every later field out of place. `Wire::scale`
+  keeps its three components, all equal when read from a DWG.
+
+- **Civil 3D station equations, design speeds and sites** -
+  `ArchEntityData::alignment_station_equations` and
+  `alignment_design_speeds` read an alignment's equations (raw station,
+  back, ahead, increasing) and speeds; `display_station` gives the
+  station Civil 3D shows past the equations. `ArchObject::topology` reads
+  the graph a site container or alignment companion keeps (edges through
+  nodes with the faces on both sides); `Topology::face_polylines` gives a
+  parcel's boundary.
+
+- **Civil 3D offset and connected alignments** - Offset alignments draw
+  their spirals (the parent spiral moved sideways over the part it
+  follows) and their widening transitions (curve – line – curve, curve –
+  reverse curve, curve – curve – reverse curve); connected alignments draw
+  their three-centered arcs.
+
+- **Civil 3D profiles** - Layout profiles read every entity Civil 3D
+  writes: symmetric parabolas by length or K, circular curves by length,
+  radius or through a point, asymmetric parabolas, parabolas through three
+  points, between two points with K, radius or a grade, parabolas hanging
+  from the tangent before, tangents leaving a curve towards a point, and
+  free tangents between two curves. `ProfilePiece` gains `Circular` and
+  `AsymmetricParabola`.
+
+- **Civil 3D alignment elements** - Alignments read more of the element
+  records Civil 3D 2018 and later write: the first spiral of a group kept
+  as separate elements, headers with any parameter-lock byte, compound and
+  placed spirals, free spirals and spiral-spiral groups between lines,
+  spiral-curve groups ending at a point, spiral-line and line-spiral
+  groups, spiral-spiral and spiral-line-spiral groups between two curves,
+  reverse curves with spirals through one or two points, long
+  spiral-curve-spiral-curve-spiral groups from their TS, fillets through a
+  point, curves ending at a point or along a direction, lines to or from a
+  point, and open curves by their centre. Groups between curves solve
+  where they leave the first curve. `FreeSpiralLineSpiral` is now
+  `FreeSpiralSpiralCurves { ratio }`; `Circle` carries `closed` and
+  `clockwise`.
+
+- **Civil 3D pipe networks** - `ArchEntityData::pipe_ends` reads a pipe's
+  start and end, `structure_position` a structure's insertion point, and
+  `ArchObject::network_part_fields` a part definition's number fields
+  (inner diameter, wall thickness, structure diameter, ...) with their
+  units, in drawings from Civil 3D 2013 and 2018 on.
+
+- **Civil 3D alignments** - Masking regions read with any number of
+  regions (the list opens with three `BL 2` before its count). Free lines
+  between two fixed arcs are solved tangent to both, ending the first arc
+  and starting the second where the line meets them; composite solutions
+  keep their element joins, so each piece takes its own style component.
+
+- **Civil 3D spirals and curves** - Spiral records carry their shape:
+  `SpiralShape` (clothoid, Bloss, sinusoidal, biquadratic, cubic parabola,
+  Japanese cubic, sine half-wave) on `SpiralIn` / `SpiralOut`, each drawn
+  with its own geometry. Alignments read whole circles (by centre and
+  radius, or centre and start point) and arcs from a stored point onto the
+  next line.
+
+- **Civil 3D 2013 drawings** - Style display components, assembly
+  attachments and alignment elements read in drawings Civil 3D 2013 wrote:
+  their component and attachment tags carry 70 where later releases carry
+  80, some alignments open each element with `BS 0`, and subassemblies and
+  assemblies keep one null handle fewer before the assembly and baseline
+  style. Alignments solve arcs of a given radius fitted between a line and
+  a fixed arc, arcs that leave a line and end at a stored point, lines
+  through two stored points, and elements stored as a chain of points.
+  Curves are walked with the exact chord of each step, so small radii no
+  longer drift off their end point. `corridor_baselines` returns a
+  corridor's feature line groups per baseline, and
+  `corridor_feature_line_groups` now covers every baseline instead of the
+  first.
+
+- **Civil 3D labels** - `label_stations` keeps a label at station 0, which
+  the record stores in two bits, and negative stations before it, so a
+  data band labels the alignment start and stations before it. Text
+  components written without the component marker read their x/y offsets
+  and gap too.
+
+- **Civil 3D styles** - `ArchObject::display_components` reads a Civil 3D
+  style's display components (visibility, color, layer, linetype,
+  lineweight, linetype scale) in the order the style class defines them,
+  and `surface_contour_intervals` a surface style's minor and major contour
+  intervals. `TinSurface::boundary` and `TinSurface::contours` draw a
+  surface's outline and contours, `alignment_pieces` gives an alignment's
+  lines, curves and spirals, and `profile_pieces` a profile's tangents and
+  vertical curves, so each can take its own style component.
+  `alignment_masked_ranges` gives the station ranges an alignment hides,
+  `profile_view_axes` a profile view style's axis intervals, tick sizes and
+  text heights, `marker` a marker style's point shape and size,
+  `label_tick` / `label_line` a label's tick block and leader line,
+  `band_height` a data band's height, `code_set` / `code_set_defaults` a code
+  set's styles, and `corridor_feature_line_groups` a corridor's feature lines
+  grouped by region. `LabelText` gains the text component's attachment,
+  rotation, x/y offsets, gap and anchor point; station formats add the
+  `9+99.99` and whole-station options. Alignment geometry points keep every
+  join inside compound pieces and are named BP, EP, PI, PCC, PRC and SPI.
+
+- **Civil 3D classes** - `classes::civil` names the `AECC_*` classes:
+  `kind_of` / `ArchEntityData::civil_kind` give alignments, profiles, profile
+  views, TIN surfaces, corridors, assemblies, subassemblies, parcels, sample
+  line groups and labels; `object_kind_of` / `ArchObject::civil_kind` sort the
+  dictionary objects into styles, label styles, display representations,
+  settings and profile elements. `ArchEntityData::tin_surface` reads a TIN
+  surface's stored triangulation (points, triangles, neighbors, hidden flags),
+  which the drawing's proxy graphics reduce to a bounding box.
+  `alignment_elements` / `alignment_polylines` read an alignment's design
+  elements and solve its centerline exactly: fixed, floating and free lines
+  and arcs, spirals, free and floating spiral-curve(-spiral) groups, free
+  spirals, free spiral-line-spirals, spiral-spiral-curves ending at their
+  stored point, and reverse spiral-curve-spiral pairs. An element this crate
+  cannot decode ends the polyline instead of being guessed.
+  `profile_polylines` reads a profile's station/elevation tangents and joins
+  them with their vertical curves, `profile_view_frame` a profile view's
+  placement, ranges and vertical scale, and `corridor_feature_lines` a
+  corridor's baseline and feature lines with their stations.
+  `alignment_start_station` and `alignment_geometry_points` (POB, TS, SC, PC,
+  ...) give stations along the solved centerline. `profile_pvis` lists
+  a design profile's PVIs and vertical curve lengths, `label_stations` the
+  stations a label group places labels at, `label_anchor` a single label's
+  position, and `sample_lines` the stations and swath of a sample line group.
+  `ArchObject::label_text` reads a label text component (its format with
+  static text, property fields and their precision/station/percent options,
+  text height and offset; `parse_format` and `LabelPart::format_value`
+  render it), `ArchObject::inline_strings` the formats a style stores, and
+  `sample_line_name_template` a sample line group's naming template.
+  `subassembly_shape` reads the points and links a subassembly last
+  generated, `assembly_layout` an assembly's baseline point and which parent
+  point each subassembly hangs from, and `subassembly_assembly` the assembly
+  a subassembly belongs to.
+  `classes::map3d` names the Map 3D display-management objects. The records
+  stay in their containers and keep their native bodies on save.
+
+- **Rotation of annotative block and text representations in DXF** - Group 50
+  of a block or text object context is in degrees, but it was read and written
+  as is while the rotation in memory is in radians, as DWG stores it and as
+  `Insert::rotation` and the attribute representation hold it. A symbol rotated
+  30 degrees came back as 30 radians. A representation that an earlier version
+  wrote after editing holds radians in group 50 and now reads as degrees.
+- **Custom drawing property fields** - `%<\AcVar CustomDP.<Name>>%`, the code
+  AutoCAD writes for a custom drawing property, resolves to the property's
+  stored text verbatim (name matched case-insensitively). It used to fall
+  through to the system-variable lookup, which reformatted a value such as
+  `12,5` as the point `12.000000, 5.000000, 0.000000`. An empty value shows
+  `----`; a missing property stays unresolved.
+- **Classes of added entities** - Saving as DWG now declares the class of
+  every class-registered entity that the source file's class table lacks
+  (MULTILEADER, WIPEOUT, ACAD_TABLE, IMAGE, ARC_DIMENSION, ...), as it already
+  did for objects. Such an entity drawn into a file that never held one made
+  AutoCAD refuse to open the drawing.
+- **Attributed MINSERT arrays in DWG 2004+** - The INSERT/MINSERT reader now
+  consumes the owned-object count that follows the attributes flag from R2004
+  on. A MINSERT with attributes previously read its column count, row count
+  and spacings one field early (for example 2 x 3 at 15/10 came back as
+  1 x 2 at 1.0/~0), and saving the drawing kept the wrong array.
+
 ### 0.6.8
 
 - **Symbol names (issue #237)** - Names are compared as AutoCAD compares
@@ -112,8 +610,12 @@
   treated as a material tail. An R2007 solid-history region accepts a profile
   stored as a body. AcDs wireframe stubs write the silhouette count even when
   the isoline cache is absent (issue #170).
-- **Associative arcs** - An edge arc carries three points and four scalars in
-  every version. A shorter terminal record is not accepted as a decoded arc.
+- **Associative arcs** - An edge arc carries three points and four scalars,
+  except a terminal AC1024 arc, which AutoCAD writes with three (radius, start
+  and end angle) and whose main stream ends exactly after the third. That
+  record is decoded with three scalars and written back as it was read. Any
+  other shorter record (AC1027 and later, a nested arc, bits left after the
+  third scalar, or fewer than three scalars) is not accepted as a decoded arc.
 - **Block Properties Tables** - Numeric rows and ordered DXF fields
   round-trip. Each column stores two parameter handles, in DXF field order.
   Unsupported value types are rejected instead of dropping the table.

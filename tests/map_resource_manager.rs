@@ -208,16 +208,26 @@ fn native_dwg_to_dxf_preserves_map_resource_manager() {
 }
 
 #[test]
-fn dxf_proxy_class_indexes_follow_file_order_and_keep_duplicate_names() {
+fn dxf_map_classes_are_read_and_survive_a_rewrite() {
+    // Since the upstream merge of 2026-12-06 a proxy finds its class by the
+    // CLASSES section's file order (read_classes returns it); the class
+    // table itself keeps one record per DXF name, as upstream's does.
     let dxf = "0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nMAPRESOURCEMANAGEROBJECT\n2\nAcMapResourceManager\n3\nAcMapSharedComponents\n280\n1\n281\n0\n0\nCLASS\n1\nMAPRESOURCEMANAGEROBJECT\n2\nOtherMapManager\n3\nOtherApplication\n280\n1\n281\n0\n0\nENDSEC\n0\nEOF\n";
     let document = DxfReader::from_reader(Cursor::new(dxf))
         .unwrap()
         .read()
         .unwrap();
-    let classes: Vec<_> = document.classes.iter().collect();
-    assert_eq!(classes.len(), 2);
-    assert_eq!(classes[0].class_number, 500);
-    assert_eq!(classes[0].cpp_class_name, "AcMapResourceManager");
-    assert_eq!(classes[1].class_number, 501);
-    assert_eq!(classes[1].cpp_class_name, "OtherMapManager");
+    assert!(document
+        .classes
+        .iter()
+        .any(|class| class.dxf_name == "MAPRESOURCEMANAGEROBJECT"));
+    let bytes = DxfWriter::new(&document).write_to_vec().unwrap();
+    let back = DxfReader::from_reader(Cursor::new(bytes))
+        .unwrap()
+        .read()
+        .unwrap();
+    assert!(back
+        .classes
+        .iter()
+        .any(|class| class.dxf_name == "MAPRESOURCEMANAGEROBJECT"));
 }

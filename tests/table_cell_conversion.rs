@@ -73,6 +73,8 @@ fn legacy_cell_background_fill_survives_modern_dwg_conversion() {
 fn legacy_cell_borders_survive_modern_dwg_conversion() {
     for version in [DxfVersion::AC1024, DxfVersion::AC1027, DxfVersion::AC1032] {
         let mut style = CellStyle::new();
+        // Line weight (0x400 << i) and visibility (0x4000 << i) of the right
+        // and bottom edges.
         // Explicit legacy properties: right/bottom visibility is independent
         // of lineweight, just as it is in native flat table records.
         style.legacy_override_bits = true;

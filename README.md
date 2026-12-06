@@ -16,7 +16,7 @@ an installed CAD application. File support spans DXF and DWG R12 through R2018+.
 
 ```toml
 [dependencies]
-acadrust = "0.6.8"
+acadrust = "0.6.9"
 ```
 
 ```rust
@@ -40,13 +40,15 @@ DXF, use `DxfWriter::new_binary(&doc)`.
 |---------|---------|------|
 | `parallel` | Yes | Rayon parallelism for native DWG reading and writing |
 | `serde` | No | `Serialize` and `Deserialize` implementations for document types |
-| `import` | No | STL, COLLADA, OBJ, glTF/GLB, and FBX importers |
+| `import` | No | STL, COLLADA, OBJ, glTF/GLB, and FBX importers; the `io::interchange` mesh scene and its GLB, glTF, OBJ, STL, COLLADA, and ASCII FBX writers |
+| `render` | No | Display compiler (`render::compile`) and wgpu renderer for AutoCAD-style views, including every built-in visual style |
+| `export` | No | GLB (binary glTF 2.0) export of 3D solids and meshes; enables `render` |
 
 Enable optional features as needed:
 
 ```toml
 [dependencies]
-acadrust = { version = "0.6.8", features = ["serde", "import"] }
+acadrust = { version = "0.6.9", features = ["serde", "import"] }
 ```
 
 To run DWG work sequentially on the calling thread and omit acadrust's Rayon
@@ -54,7 +56,7 @@ dependency, disable default features:
 
 ```toml
 [dependencies]
-acadrust = { version = "0.6.8", default-features = false }
+acadrust = { version = "0.6.9", default-features = false }
 ```
 
 Cargo features are additive: another dependency enabling `acadrust/parallel`
@@ -70,7 +72,7 @@ application-owned pool once and reuse it for all DWG jobs:
 
 ```toml
 [dependencies]
-acadrust = "0.6.8"
+acadrust = "0.6.9"
 rayon = "1"
 ```
 
@@ -119,6 +121,12 @@ keeps acadrust's work on its calling thread.
 - **Optional serialization** — Serde support for document data
 - **Optional 3D imports** — STL, COLLADA, OBJ, glTF/GLB, and FBX converted to
   acadrust documents, including node and parent transforms
+- **Optional rendering** — A display compiler and wgpu renderer for
+  AutoCAD-style views (wireframe, hidden, shaded, realistic, and the other
+  built-in visual styles), natively and in WebAssembly
+- **Optional GLB export** — 3D solids and meshes written as binary glTF 2.0,
+  with per-layer materials, XDATA material names, and a report of every
+  skipped entity
 - **ACAD Arch** — Read and preserve AEC classes, construct straight walls,
   doors, and windows, and edit supported native parameters. See the
   [Arch API](src/classes/arch/API.md)
@@ -267,6 +275,19 @@ fn main() -> acadrust::Result<()> {
 ```
 </details>
 
+<details>
+<summary>GLB export and rendering</summary>
+
+```text
+cargo run --release --features export --example dwg2glb -- drawing.dwg out/
+cargo run --features render --example render_view -- drawing.dwg
+```
+
+`dwg2glb` writes `<name>.glb` and `<name>.report.json` for a drawing or a
+folder of drawings. `render_view` opens a pan-and-zoom window; click an
+entity to select it.
+</details>
+
 ## Documentation
 
 - [API documentation](https://docs.rs/acadrust)
@@ -296,6 +317,7 @@ then fails and names it.
 ## Used By
 - [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio) An open-source (GPLv3) CAD application that uses acadrust as its core native DWG/DXF engine for read/write operations and 3D modeling.
 - [CADCraft](https://github.com/storytold/cadcraft) An open-source, AutoCAD-style drafting application written in Rust that uses acadrust for DWG read/write operations.
+- [LinceCAD](https://www.lincecad.com/) A commercial 2D and 3D CAD application for Windows and Linux that uses acadrust for native DWG/DXF reading and writing. Its changes to acadrust are published under the MPL-2.0 in [jac0161/acadrust](https://github.com/jac0161/acadrust/tree/cadfv).
 
 ## Support & Sponsorship
 
@@ -309,3 +331,7 @@ Every contribution helps keep this project active and well-maintained. Thank you
 ## License
 
 MPL-2.0 — see [LICENSE](LICENSE).
+
+## Checked handle reservation
+
+See [checked handle reservation](docs/handle-reservation.md) for safe batch allocation, supported target coverage and explicit refusal/legacy limits.

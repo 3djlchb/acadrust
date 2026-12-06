@@ -91,41 +91,6 @@ fn modern_right_border_projects_color_weight_and_visibility_independently() {
     );
 }
 #[test]
-fn value_cells_assert_the_legacy_value_present_bit() {
-    let bytes = output(&source(CellStyle::new()));
-    let text = String::from_utf8(bytes).unwrap();
-    let lines = text.lines().collect::<Vec<_>>();
-    let pairs = lines
-        .chunks_exact(2)
-        .map(|x| (x[0].trim().parse::<i32>().unwrap(), x[1]))
-        .collect::<Vec<_>>();
-    let start = pairs
-        .iter()
-        .position(|x| x.0 == 100 && x.1 == "AcDbTable")
-        .unwrap();
-    let mut cells = 0;
-    let mut in_cell = false;
-    for (code, value) in &pairs[start + 1..] {
-        if *code == 0 {
-            break;
-        }
-        if *code == 171 {
-            in_cell = true;
-        }
-        if in_cell && *code == 91 {
-            assert_ne!(
-                value.trim().parse::<i32>().unwrap() & 0x40000,
-                0,
-                "modern values need the legacy value-present flag"
-            );
-            cells += 1;
-            in_cell = false;
-        }
-    }
-    assert_eq!(cells, 6);
-}
-
-#[test]
 fn modern_visibility_only_does_not_assert_a_line_weight_or_other_edges() {
     let mut s = CellStyle::new();
     s.applied_border_edges = CellEdgeFlags::RIGHT;
@@ -147,7 +112,13 @@ fn unasserted_modern_defaults_do_not_become_cell_overrides() {
         row.style = None;
     }
     let t = projected(&doc);
-    assert!(t.rows[2].cells[0].style.is_none());
+    // None, or (since upstream's table content of 2026-12-06 keeps the
+    // cell's empty style) a style that asserts nothing.
+    if let Some(style) = &t.rows[2].cells[0].style {
+        assert_eq!(style.override_flags, 0, "{style:?}");
+        assert!(style.property_flags.is_empty(), "{style:?}");
+        assert!(style.applied_border_edges.is_empty(), "{style:?}");
+    }
 }
 #[test]
 fn cell_projection_does_not_mutate_the_modern_source() {

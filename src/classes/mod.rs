@@ -2,6 +2,8 @@
 //!
 //! [`arch`] is the ACAD Arch (AEC) class catalog and the geometry
 //! model used to read, write, build, and modify those entities and objects.
+//! [`civil`] names the Civil 3D classes and decodes their stored geometry.
+//! [`map3d`] names the Map 3D display-management objects.
 
 //! Classes define custom object types registered in the DXF drawing.
 //! Each class maps a DXF entity/object name to its C++ class name and
@@ -10,6 +12,8 @@
 //! Corresponds to the classic `DxfClass` and `DxfClassCollection`.
 
 pub mod arch;
+pub mod civil;
+pub mod map3d;
 
 use std::collections::HashMap;
 
@@ -291,6 +295,20 @@ impl DxfClassCollection {
         }
     }
 
+    /// Add the default definition of one class when the collection lacks it:
+    /// objects made in memory need their class listed to be written.
+    pub(crate) fn ensure_default(&mut self, dxf_name: &str) {
+        if self.contains(dxf_name) {
+            return;
+        }
+        if let Some(class) = default_classes()
+            .into_iter()
+            .find(|class| class.dxf_name == dxf_name)
+        {
+            self.add_or_update(class);
+        }
+    }
+
     /// Populate with default class definitions that ACAD expects.
     ///
     /// This mirrors the reference `DxfClassCollection.UpdateDxfClasses()`.
@@ -381,14 +399,14 @@ pub(crate) fn default_classes() -> Vec<DxfClass> {
             true,
         ),
         (
-            "ACDBPOINTCLOUD",
+            "POINTCLOUD",
             "AcDbPointCloud",
             0,
             "AcDbPointCloudObj",
             true,
         ),
         (
-            "ACDBPOINTCLOUDEX",
+            "POINTCLOUDEX",
             "AcDbPointCloudEx",
             0,
             "AcDbPointCloudObj",
@@ -523,7 +541,7 @@ pub(crate) fn default_classes() -> Vec<DxfClass> {
         ("ACDBASSOCEDGEACTIONPARAM", "AcDbAssocEdgeActionParam", 0, "ObjectDBX Classes", false),
         ("ACDBASSOCFACEACTIONPARAM", "AcDbAssocFaceActionParam", 0, "ObjectDBX Classes", false),
         ("ACDBASSOCVERTEXACTIONPARAM", "AcDbAssocVertexActionParam", 0, "ObjectDBX Classes", false),
-        ("ACDBASSOCASMBODYACTIONPARAM", "AcDbAssocAsmbodyActionParam", 0, "ObjectDBX Classes", false),
+        ("ACDBASSOCASMBODYACTIONPARAM", "AcDbAssocAsmBodyActionParam", 0, "ObjectDBX Classes", false),
         ("ACDBASSOCDIMDEPENDENCYBODY", "AcDbAssocDimDependencyBody", 0, "ObjectDBX Classes", false),
         ("ACDBASSOCPLANESURFACEACTIONBODY", "AcDbAssocPlaneSurfaceActionBody", 0, "ObjectDBX Classes", false),
         ("ACDBASSOCEXTENDSURFACEACTIONBODY", "AcDbAssocExtendSurfaceActionBody", 0, "ObjectDBX Classes", false),
@@ -583,7 +601,9 @@ pub(crate) fn default_classes() -> Vec<DxfClass> {
         ("BLOCKLOOKUPGRIP", "AcDbBlockLookupGrip", 0, "ObjectDBX Classes", false),
         ("BLOCKROTATIONGRIP", "AcDbBlockRotationGrip", 0, "ObjectDBX Classes", false),
         ("BLOCKMOVEACTION", "AcDbBlockMoveAction", 0, "ObjectDBX Classes", false),
-        ("BLOCKROTATEACTION", "AcDbBlockRotationAction", 0, "ObjectDBX Classes", false),
+        // The class is AcDbBlockRotateAction; AcDbBlockRotationAction is the
+        // subclass marker of the action's DXF record.
+        ("BLOCKROTATEACTION", "AcDbBlockRotateAction", 0, "ObjectDBX Classes", false),
         ("BLOCKSCALEACTION", "AcDbBlockScaleAction", 0, "ObjectDBX Classes", false),
         ("BLOCKVISIBILITYGRIP", "AcDbBlockVisibilityGrip", 0, "ObjectDBX Classes", false),
         ("BLOCKLINEARPARAMETER", "AcDbBlockLinearParameter", 0, "ObjectDBX Classes", false),
@@ -598,6 +618,9 @@ pub(crate) fn default_classes() -> Vec<DxfClass> {
         ("ACMESCOPE", "AcMeScope", 0, "AcMeServices", false),
         ("ACMESTATEMGR", "AcMeStateMgr", 0, "AcMeServices", false),
         ("CSACDOCUMENTOPTIONS", "CDocDataContainer", 4095, "\"DERU003_CSAPP\"", false),
+        ("IRD_DSC_DICT", "CIrdDscDict", 1025, "\"IRD\"", false),
+        ("IRD_DSC_RECORD", "CIrdDscRecord", 1025, "\"IRD\"", false),
+        ("IRD_OBJ_RECORD", "CIrdObjRecord", 1025, "\"IRD\"", false),
         ("BLOCKALIGNEDCONSTRAINTPARAMETER", "AcDbBlockAlignedConstraintParameter", 0, "ObjectDBX Classes", false),
         ("BLOCKANGULARCONSTRAINTPARAMETER", "AcDbBlockAngularConstraintParameter", 0, "ObjectDBX Classes", false),
         ("BLOCKARRAYACTION", "AcDbBlockArrayAction", 0, "ObjectDBX Classes", false),
@@ -640,17 +663,19 @@ pub(crate) fn default_classes() -> Vec<DxfClass> {
         ("ACDBMOTIONPATH", "AcDbMotionPath", 0, "SCENEOE", false),
         ("ACDBPOINTPATH", "AcDbPointPath", 0, "SCENEOE", false),
         ("TVDEVICEPROPERTIES", "AcDbTvDeviceProperties", 0, "SCENEOE", false),
-        ("ACDBPOINTCLOUDDEF", "AcDbPointCloudDef", 0, "AcDbPointCloudObj", false),
-        ("ACDBPOINTCLOUDDEF_EX", "AcDbPointCloudDefEx", 1024, "AcDbPointCloudObj", false),
-        ("ACDBPOINTCLOUDDEF_REACTOR", "AcDbPointCloudDefReactor", 0, "AcDbPointCloudObj", false),
-        ("ACDBPOINTCLOUDDEF_REACTOR_EX", "AcDbPointCloudDefReactorEx", 1025, "AcDbPointCloudObj", false),
-        ("ACDBPOINTCLOUDCOLORMAP", "AcDbPointCloudColorMap", 1025, "AcDbPointCloudObj", false),
+        ("POINTCLOUDDEF", "AcDbPointCloudDef", 0, "AcDbPointCloudObj", false),
+        ("POINTCLOUDDEFEX", "AcDbPointCloudDefEx", 1024, "AcDbPointCloudObj", false),
+        ("POINTCLOUDDEF_REACTOR", "AcDbPointCloudDefReactor", 0, "AcDbPointCloudObj", false),
+        ("POINTCLOUDDEF_REACTOR_EX", "AcDbPointCloudDefReactorEx", 1025, "AcDbPointCloudObj", false),
+        ("POINTCLOUDCOLORMAP", "AcDbPointCloudColorMap", 1025, "AcDbPointCloudObj", false),
         ("NAVISWORKSMODELDEF", "AcDbNavisworksModelDef", 0, "ObjectDBX Classes", false),
         ("CONTEXTDATAMANAGER", "AcDbContextDataManager", 0, "ObjectDBX Classes", false),
         ("DATATABLE", "AcDbDataTable", 0, "ObjectDBX Classes", false),
         ("DATALINK", "AcDbDataLink", 0, "ObjectDBX Classes", false),
         ("ACDBPERSSUBENTMANAGER", "AcDbPersSubentManager", 0, "ObjectDBX Classes", false),
-        ("GEOMAPIMAGE", "AcDbGeomapImage", 0, "ObjectDBX Classes", false),
+        // As a real drawing declares it, an entity (#981). The DWG writer turns
+        // the entity flag off when it writes the crate's own map object.
+        ("GEOMAPIMAGE", "AcDbGeoMap", 1, "AcGeolocationObj", true),
         ("ACDBDETAILVIEWSTYLE", "AcDbDetailViewStyle", 0, "ObjectDBX Classes", false),
         ("ACDBSECTIONVIEWSTYLE", "AcDbSectionViewStyle", 0, "ObjectDBX Classes", false),
         ("ACAD_PROXY_ENTITY_WRAPPER", "AcDbProxyEntityWrapper", 0, "ObjectDBX Classes", true),
@@ -720,6 +745,7 @@ pub(crate) fn default_classes() -> Vec<DxfClass> {
         ("DIMASSOC", "AcDbDimAssoc", 0,
             "AcDbDimAssoc|Product Desc:     AcDim ARX App For Dimension|Company:          Autodesk|WEB Address:      www.autodesk.com", false),
         ("TABLECONTENT", "AcDbTableContent", 1025, "ObjectDBX Classes", false),
+        ("TABLETEMPLATE", "AcDbTableTemplate", 1152, "ObjectDBX Classes", false),
         ("TABLEGEOMETRY", "AcDbTableGeometry", 1025, "ObjectDBX Classes", false),
         ("Format", "mcsDbObjectFormat", 0, "NanoSPDS", true),
         ("RASTERVARIABLES", "AcDbRasterVariables", 0, "ISM", false),

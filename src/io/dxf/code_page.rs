@@ -490,8 +490,22 @@ pub fn code_page_is_faithful(code_page: &str) -> bool {
 /// escapes) instead of `encoding_rs`'s HTML `&#NNNNN;` references, which
 /// no CAD application understands. Well-formed CIF escapes round-trip
 /// through [`decode_cif_escapes`].
+///
+/// A backslash that starts an escape (`\U+` and four hex digits, or `\M+`, a
+/// digit from 1 to 5 and four hex digits) is written as `\U+005C`, so text such
+/// as `\U+00E7` reads back as it was written (#868). With `encoding` UTF-8, the
+/// encoding R2007+ text is read with, the text is written as it is:
+/// [`decode_cif_escapes_in`] keeps every `\U+XXXX` there, so `\U+005C` would
+/// not be decoded.
 pub fn encode_legacy_string(text: &str, encoding: impl Into<LegacyEncoding>) -> Vec<u8> {
     let encoding = encoding.into();
+    let escaped;
+    let text = if encoding == LegacyEncoding::Whatwg(encoding_rs::UTF_8) {
+        text
+    } else {
+        escaped = escape_legacy_backslashes(text);
+        escaped.as_ref()
+    };
     let (encoded, _, unmappable) = encoding.encode(text);
     if !unmappable && encoding.decode(&encoded).0 == text {
         return encoded.into_owned();
@@ -513,6 +527,50 @@ pub fn encode_legacy_string(text: &str, encoding: impl Into<LegacyEncoding>) -> 
     out
 }
 
+/// Write each backslash that starts a legacy escape as `\U+005C`: `\U+` and
+/// four hex digits ([`decode_cif_escapes`]), or `\M+`, a digit from 1 to 5 and
+/// four hex digits ([`decode_mif_escapes`]; one whose two bytes don't decode
+/// is kept by the reader as it is, and is escaped here all the same). A reader
+/// that decodes the escapes once, as the DXF and R13+ DWG readers do, turns
+/// `\U+005C` into the backslash and goes on after it, so the text reads back as
+/// it is (#868). Every other backslash is left alone.
+///
+/// A character the code page cannot hold becomes an escape only after this,
+/// and an escape starts with a backslash, which is no hex digit: it cannot
+/// complete a sequence that was not one here.
+pub(crate) fn escape_legacy_backslashes(text: &str) -> Cow<'_, str> {
+    if !has_legacy_escape(text) {
+        return Cow::Borrowed(text);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 6);
+    for (i, &ch) in chars.iter().enumerate() {
+        if starts_legacy_escape(&chars[i..]) {
+            out.push_str("\\U+005C");
+        } else {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn starts_legacy_escape(chars: &[char]) -> bool {
+    match chars {
+        ['\\', 'U', '+', rest @ ..] | ['\\', 'M', '+', '1'..='5', rest @ ..] => {
+            hex4(rest).is_some()
+        }
+        _ => false,
+    }
+}
+
+/// The four hexadecimal digits at the start of `chars`, read as both escape
+/// decoders read them: with `u16::from_str_radix`, which also takes a leading
+/// `+`, so the decoders take `\U++0E7` for U+00E7.
+fn hex4(chars: &[char]) -> Option<u16> {
+    let hex: String = chars.get(..4)?.iter().collect();
+    u16::from_str_radix(&hex, 16).ok()
+}
+
 /// Decode ACAD CIF `\U+XXXX` escapes (exactly four hex digits) into
 /// Unicode characters.
 ///
@@ -521,24 +579,25 @@ pub fn encode_legacy_string(text: &str, encoding: impl Into<LegacyEncoding>) -> 
 /// text, and invalid code points are dropped — matching the MTEXT
 /// formatter's behavior for the same escapes.
 pub fn decode_cif_escapes(text: &str) -> String {
-    decode_cif(text, None)
+    decode_cif(text)
 }
 
 /// Decode ACAD CIF `\U+XXXX` escapes in text read from a drawing whose code
 /// page is `encoding`.
 ///
 /// [`encode_legacy_string`] escapes a character only when the code page cannot
-/// hold it, so an escape naming a character the page *can* hold was never
-/// written as transport: it is the text itself, and it is copied through as it
-/// stands (lower-case hex included). Surrogate pairs are judged as the one
-/// scalar they name. UTF-8 holds every character, so nothing in it was ever
-/// written as transport and its escapes are all text.
+/// hold it (and a backslash that would start an escape, #868), but AutoCAD
+/// decodes every well-formed escape in a pre-2007 drawing, DXF or DWG, held by
+/// the page or not (some writers escape every non-ASCII character to keep the
+/// file ASCII), so they all decode here (#260). UTF-8 holds every character,
+/// so nothing in it was ever written as transport and its escapes are all
+/// text.
 pub fn decode_cif_escapes_in(text: &str, encoding: impl Into<LegacyEncoding>) -> String {
     let encoding = encoding.into();
     if encoding == LegacyEncoding::Whatwg(encoding_rs::UTF_8) {
         return text.to_string();
     }
-    decode_cif(text, Some(encoding))
+    decode_cif(text)
 }
 
 /// [`decode_legacy_escapes`] for text read from a drawing whose code page is
@@ -548,7 +607,7 @@ pub fn decode_legacy_escapes_in(text: &str, encoding: impl Into<LegacyEncoding>)
     decode_cif_escapes_in(&decode_mif_escapes(text), encoding)
 }
 
-fn decode_cif(text: &str, held_by: Option<LegacyEncoding>) -> String {
+fn decode_cif(text: &str) -> String {
     if !text.contains("\\U+") {
         return text.to_string();
     }
@@ -566,7 +625,6 @@ fn decode_cif(text: &str, held_by: Option<LegacyEncoding>) -> String {
     while i < len {
         if chars[i] == '\\' && i + 7 <= len && chars[i + 1] == 'U' && chars[i + 2] == '+' {
             if let Some(unit) = hex_at(i + 3) {
-                let start = i;
                 i += 7;
                 let mut units = [unit, 0];
                 let mut count = 1usize;
@@ -587,11 +645,7 @@ fn decode_cif(text: &str, held_by: Option<LegacyEncoding>) -> String {
                 }
                 if let Some(Ok(ch)) = std::char::decode_utf16(units[..count].iter().copied()).next()
                 {
-                    if held_by.is_some_and(|e| e.is_faithful() && e.can_encode(ch)) {
-                        out.extend(&chars[start..i]);
-                    } else {
-                        out.push(ch);
-                    }
+                    out.push(ch);
                 }
                 continue;
             }
@@ -759,39 +813,33 @@ mod tests {
     }
 
     #[test]
-    fn test_gated_cif_decode_follows_the_code_page() {
+    fn test_cif_decode_in_a_legacy_page_decodes_every_escape() {
         let w1252 = encoding_from_code_page("ANSI_1252").unwrap();
-        // Held by the page: content, copied as written (hex case included).
-        assert_eq!(decode_cif_escapes_in(r"94\U+00B0", w1252), r"94\U+00B0");
-        assert_eq!(decode_cif_escapes_in(r"94\U+00b0", w1252), r"94\U+00b0");
-        assert_eq!(
-            decode_cif_escapes_in(r"\U+0041\U+0042", w1252),
-            r"\U+0041\U+0042"
-        );
-        // Not held: transport escape, decoded, surrogate pairs as one scalar.
+        // Held by the page or not, a well-formed escape decodes, as in AutoCAD.
+        assert_eq!(decode_cif_escapes_in(r"94\U+00B0", w1252), "94\u{B0}");
+        assert_eq!(decode_cif_escapes_in(r"94\U+00b0", w1252), "94\u{B0}");
+        assert_eq!(decode_cif_escapes_in(r"\U+0041\U+0042", w1252), "AB");
         assert_eq!(decode_cif_escapes_in(r"\U+2205 x", w1252), "\u{2205} x");
+        // Surrogate pairs as one scalar.
         assert_eq!(decode_cif_escapes_in(r"\U+D83D\U+DE00", w1252), "\u{1F600}");
         assert_eq!(
             decode_cif_escapes_in(r"\U+D83D\U+DE00", encoding_rs::SHIFT_JIS),
             "\u{1F600}"
         );
-        // The same character is held by one page and not by another.
-        assert_eq!(decode_cif_escapes_in(r"\U+0411", w1252), "\u{411}");
         assert_eq!(
             decode_cif_escapes_in(r"\U+0411", encoding_from_code_page("ANSI_1251").unwrap()),
-            r"\U+0411"
+            "\u{411}"
         );
-        // A bare row names no code page, so it asks nothing.
-        assert_eq!(decode_cif_escapes_in(r"94\U+00B0", encoding_rs::WINDOWS_1252), "94\u{B0}");
+        assert_eq!(
+            decode_cif_escapes_in(r"\U+00E9", LegacyEncoding::Oem(437)),
+            "\u{E9}"
+        );
+        // A malformed escape stays as written.
+        assert_eq!(decode_cif_escapes_in(r"94\U+00B", w1252), r"94\U+00B");
         // UTF-8 holds every character, so its escapes are text.
         assert_eq!(
             decode_cif_escapes_in(r"\U+0041", encoding_rs::UTF_8),
             r"\U+0041"
-        );
-        // An OEM page is asked too.
-        assert_eq!(
-            decode_cif_escapes_in(r"\U+00E9", LegacyEncoding::Oem(437)),
-            r"\U+00E9"
         );
     }
 
@@ -811,5 +859,94 @@ mod tests {
         let encoded = encode_legacy_string("a中b😀c", encoding_rs::WINDOWS_1252);
         let text = String::from_utf8(encoded).unwrap();
         assert_eq!(decode_cif_escapes(&text), "a中b😀c");
+    }
+
+    #[test]
+    fn test_encode_legacy_string_escapes_a_backslash_that_starts_an_escape() {
+        let w1252 = encoding_rs::WINDOWS_1252;
+        for (text, written) in [
+            (r"\U+00E7", r"\U+005CU+00E7"),
+            (r"\U+00e7", r"\U+005CU+00e7"),
+            (r"\M+5BCFE", r"\U+005CM+5BCFE"),
+            (r"\M+18B5A", r"\U+005CM+18B5A"),
+            (r"\U+005C", r"\U+005CU+005C"),
+            (r"a\\U+0041", r"a\\U+005CU+0041"),
+            ("\\U+2205 \u{2205}", r"\U+005CU+2205 \U+2205"),
+            // `u16::from_str_radix` takes a leading `+`, so the readers decode
+            // this one too.
+            (r"\U++0E7", r"\U+005CU++0E7"),
+        ] {
+            assert_eq!(
+                encode_legacy_string(text, w1252),
+                written.as_bytes(),
+                "{text}"
+            );
+        }
+        // Nothing a reader decodes: written as it is.
+        for text in [
+            "\\",
+            r"C:\dwg\Utils",
+            r"\P\U+00E\U+GGGG",
+            r"end\U+00E",
+            r"\M+9BCFE\M+0BCFE\M+5BCF",
+            r"\M+",
+            r"\u+00e7\m+5bcfe",
+            r"trailing\",
+        ] {
+            assert_eq!(encode_legacy_string(text, w1252), text.as_bytes(), "{text}");
+        }
+        // Shift_JIS writes U+00A5 as 0x5C, which reads back as a backslash, so
+        // the yen sign is escaped as before, and the backslash after it too.
+        assert_eq!(
+            encode_legacy_string("\u{a5}\\U+0041", encoding_rs::SHIFT_JIS),
+            br"\U+00A5\U+005CU+0041"
+        );
+        // UTF-8 keeps every `\U+XXXX` as text, so there is nothing to escape.
+        assert_eq!(
+            encode_legacy_string(r"\U+00E7", encoding_rs::UTF_8),
+            br"\U+00E7"
+        );
+    }
+
+    #[test]
+    fn test_a_legacy_string_reads_back_as_written() {
+        let texts = [
+            r"\U+00E7",
+            r"\U+00e7",
+            r"\M+5BCFE",
+            r"\M+18B5A",
+            r"\M+1FFFF",
+            r"\U+D83D\U+DE00",
+            r"\U+D800",
+            r"\U++0E7",
+            r"\\U+0041",
+            r"\U+005C",
+            "\u{4e2d}\\U+0041\u{1F600}\\M+5BCFE",
+            r"C:\dwg\Utils\U+GGGG\M+9BCFE",
+            "\\",
+            r"end\U+00E",
+            r"trailing\",
+            // In Shift_JIS the second byte of U+8868 is 0x5C, a backslash.
+            "\u{8868}U+0041 \u{8868}\\U+0041",
+            // Shift_JIS escapes U+00A5 itself.
+            "\u{a5}U+0041 \u{a5}\\U+0041 \u{a5}",
+        ];
+        let encodings = [
+            encoding_rs::WINDOWS_1252.into(),
+            encoding_from_code_page("ANSI_1250").unwrap(),
+            encoding_rs::SHIFT_JIS.into(),
+            encoding_rs::GBK.into(),
+            encoding_rs::BIG5.into(),
+            encoding_rs::EUC_KR.into(),
+            LegacyEncoding::Oem(437),
+            LegacyEncoding::Johab,
+        ];
+        for encoding in encodings {
+            for text in texts {
+                let bytes = encode_legacy_string(text, encoding);
+                let read = decode_legacy_escapes_in(&encoding.decode(&bytes).0, encoding);
+                assert_eq!(read, text, "{}", encoding.name());
+            }
+        }
     }
 }

@@ -652,6 +652,13 @@ fn normalize_entity_for_comparison(entity: &mut EntityType) {
                 v.layer = String::new();
             }
         }
+        // Polyline2D: vertex and seqend handles
+        EntityType::Polyline2D(p) => {
+            p.seqend_handle = None;
+            for v in &mut p.vertices {
+                v.handle = Handle::NULL;
+            }
+        }
         // PolyfaceMesh: seqend handle + nested vertex/face EntityCommon
         EntityType::PolyfaceMesh(pf) => {
             pf.seqend_handle = None;
@@ -933,6 +940,48 @@ fn dwg_roundtrip(doc: &CadDocument) -> CadDocument {
     let bytes = DwgWriter::write_to_vec(doc).expect("DWG write failed");
     let mut reader = DwgReader::from_stream(Cursor::new(bytes));
     reader.read().expect("DWG read failed")
+}
+
+/// A heavy 2D polyline keeps its VERTEX and SEQEND handles through a DWG
+/// round trip; a copy still naming its source's records gets fresh ones.
+#[test]
+fn dwg_roundtrip_keeps_polyline2d_child_handles() {
+    fn child_handles(doc: &CadDocument) -> Vec<Vec<Handle>> {
+        doc.entities()
+            .filter_map(|e| match e {
+                EntityType::Polyline2D(p) => Some(
+                    p.vertices.iter().map(|v| v.handle).chain(p.seqend_handle).collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+    let mut doc = CadDocument::new();
+    let mut pl = Polyline2D::new();
+    pl.add_vertex(Vertex2D::new(Vector3::new(0.0, 0.0, 0.0)));
+    pl.add_vertex(Vertex2D::new(Vector3::new(5.0, 0.0, 0.0)).with_bulge(0.5));
+    doc.add_entity(EntityType::Polyline2D(pl)).unwrap();
+
+    let first = dwg_roundtrip(&doc);
+    let kept = child_handles(&first);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].len(), 3);
+    assert!(kept[0].iter().all(|h| !h.is_null()));
+    assert_eq!(child_handles(&dwg_roundtrip(&first)), kept);
+
+    let mut copied = first.clone();
+    let mut copy = copied
+        .entities()
+        .find(|e| matches!(e, EntityType::Polyline2D(_)))
+        .unwrap()
+        .clone();
+    copy.common_mut().handle = Handle::NULL;
+    copied.add_entity(copy).unwrap();
+    let both = child_handles(&dwg_roundtrip(&copied));
+    assert_eq!(both.len(), 2);
+    let all: std::collections::HashSet<_> = both.iter().flatten().collect();
+    assert_eq!(all.len(), 6, "{both:?}");
+    assert!(both.contains(&kept[0]));
 }
 
 // ── AcDs SAB round-trip (issue 225) ───────────────────────────────────────
@@ -1458,7 +1507,7 @@ fn dwg_roundtrip_deep_r2000() {
     let rt = dwg_roundtrip(&doc);
     let report = compare_documents(&doc, &rt);
     assert_eq!(rt.classes.len(), 38);
-    assert_eq!(rt.objects.len(), 13);
+    assert_eq!(rt.objects.len(), 14); // includes AcDbVariableDictionary (#408)
 
     let expected_profile_changes = ["Object count mismatch:", "Class count mismatch:"];
     let unexpected = DiffReport {
@@ -2333,6 +2382,65 @@ fn dwg_mtext_text_frame_r2004_not_stored() {
 }
 
 #[test]
+fn dwg_mtext_text_frame_window_color_r2018() {
+    // Frame (0x10) combined with the drawing-window background color bit
+    // (0x02): the R2018 reference layout stores the fill payload (BD scale /
+    // CMC color / BL transparency) for this combination — only a frame alone
+    // (0x10) omits it. The ODA writer emits the payload for flags 0x12 and
+    // its reader expects it; omitting desyncs the R2018 block and the record
+    // is rejected with "Object improperly read: <AcDbMText>".
+    let mut mtext = MText::with_value("Framed window color", Vector3::new(30.0, 19.0, 0.0));
+    mtext.height = 0.25;
+    mtext.rectangle_width = 953.0;
+    mtext.background_fill_flags = 0x12;
+    mtext.background_scale = 2.75;
+    mtext.background_color = Color::from_index(1);
+    mtext.background_transparency = 77;
+
+    let rt = dwg_roundtrip_mtext(DxfVersion::AC1032, mtext.clone());
+    assert_eq!(rt.background_fill_flags, 0x12, "R2018 frame+window flags");
+    assert_eq!(
+        rt.background_scale, 2.75,
+        "R2018 frame+window scale must be stored"
+    );
+    assert_eq!(
+        rt.background_color,
+        Color::from_index(1),
+        "R2018 frame+window color must be stored"
+    );
+    assert_eq!(
+        rt.background_transparency, 77,
+        "R2018 frame+window transparency must be stored"
+    );
+    assert_eq!(rt.value, "Framed window color", "value desynced");
+    assert_eq!(rt.height, 0.25, "height desynced");
+}
+
+#[test]
+fn dwg_mtext_text_frame_window_color_r2004_not_stored() {
+    // Pre-R2018 the fill payload is gated on bit 0x01 only: flags 0x12 do
+    // not store scale/color/transparency (the reference R2004/R2007 layouts
+    // carry no payload here either).
+    let mut mtext = MText::with_value("Framed04 window", Vector3::new(0.0, 0.0, 0.0));
+    mtext.background_fill_flags = 0x12;
+    mtext.background_scale = 9.0;
+    mtext.background_color = Color::from_index(5);
+
+    let rt = dwg_roundtrip_mtext(DxfVersion::AC1018, mtext.clone());
+    assert_eq!(rt.background_fill_flags, 0x12, "R2004 flags survive");
+    assert_eq!(
+        rt.background_scale, 1.5,
+        "R2004 frame+window scale not stored"
+    );
+    assert_eq!(
+        rt.background_color,
+        Color::ByLayer,
+        "R2004 frame+window color not stored"
+    );
+    assert_eq!(rt.value, "Framed04 window", "value desynced");
+}
+
+#[test]
 fn dwg_mtext_dynamic_columns_r2018() {
     let mut mtext = MText::with_value("Columns", Vector3::new(0.0, 0.0, 0.0));
     mtext.is_annotative = false;
@@ -2754,12 +2862,12 @@ fn build_annotative_document() -> CadDocument {
     mls.handle = doc.allocate_handle();
     mls.is_annotative = true;
     doc.objects
-        .insert(mls.handle, ObjectType::MultiLeaderStyle(mls));
+        .insert(mls.handle, ObjectType::MultiLeaderStyle(Box::new(mls)));
 
     let mut tbs = TableStyle::new("AnnoTS");
     tbs.handle = doc.allocate_handle();
     tbs.annotative = true;
-    doc.objects.insert(tbs.handle, ObjectType::TableStyle(tbs));
+    doc.objects.insert(tbs.handle, ObjectType::TableStyle(Box::new(tbs)));
 
     doc
 }
@@ -3195,7 +3303,7 @@ fn scale_action_survives_dwg_and_dxf_roundtrips() {
         DynamicBlockObject, ObjectType,
     };
 
-    let data = DynamicBlockData::ScaleAction(BlockBasePointAction {
+    let data = DynamicBlockData::ScaleAction(Box::new(BlockBasePointAction {
         action: BlockActionWithBasePoint {
             offset: Vector3::new(1.5, -2.5, 0.0),
             connections: vec![
@@ -3227,7 +3335,7 @@ fn scale_action_survives_dwg_and_dxf_roundtrips() {
             },
         ],
         dwg_tail_byte: 0,
-    });
+    }));
 
     let mut doc = CadDocument::new();
     let handle = doc.allocate_handle();
@@ -3268,7 +3376,7 @@ fn user_parameter_survives_dwg_and_dxf_roundtrips() {
         DynamicBlockObject, ObjectType,
     };
 
-    let data = DynamicBlockData::UserParameter(BlockUserParameter {
+    let data = DynamicBlockData::UserParameter(Box::new(BlockUserParameter {
         parameter: BlockOnePointParameter {
             definition_point: Vector3::new(4.0, 5.0, 0.0),
             ..Default::default()
@@ -3279,7 +3387,7 @@ fn user_parameter_survives_dwg_and_dxf_roundtrips() {
         value_code: 40,
         value: BlockEvalValue::Real(7.5),
         value_type: 1,
-    });
+    }));
 
     let mut doc = CadDocument::new();
     let handle = doc.allocate_handle();
@@ -3328,7 +3436,7 @@ fn horizontal_constraint_parameter_survives_dwg_and_dxf_roundtrips() {
         increment: 5.0,
         values: vec![0.0, 5.0, 10.0],
     };
-    let data = DynamicBlockData::HorizontalConstraintParameter(BlockLinearConstraintParameter {
+    let data = DynamicBlockData::HorizontalConstraintParameter(Box::new(BlockLinearConstraintParameter {
         constraint: BlockConstraintParameter {
             dependency: Handle::new(0x55),
             ..Default::default()
@@ -3337,7 +3445,7 @@ fn horizontal_constraint_parameter_survives_dwg_and_dxf_roundtrips() {
         expression_description: "horizontal spacing".into(),
         value: 42.5,
         value_set: value_set.clone(),
-    });
+    }));
 
     let build = || {
         let mut doc = CadDocument::new();

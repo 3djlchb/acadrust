@@ -72,16 +72,17 @@ fn same_version_r2000_retains_styles_without_changing_the_source() {
     style.arrowhead_size = 3.125;
     style.property_changed = true;
     doc.objects
-        .insert(extra, ObjectType::MultiLeaderStyle(style));
+        .insert(extra, ObjectType::MultiLeaderStyle(Box::new(style)));
     let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&dictionary) else {
         panic!()
     };
     d.add_entry("Distinct", extra);
-    // Names are dictionary keys; vertical attachment is absent before R2010.
-    // Model an existing legacy record, not unrepresentable modern defaults.
+    // Vertical attachment is absent before R2010: model an existing legacy
+    // record, not unrepresentable modern defaults. Names are dictionary keys,
+    // which upstream reads back into each style since the merge of
+    // 2026-12-06, so the styles keep theirs.
     for object in doc.objects.values_mut() {
         if let ObjectType::MultiLeaderStyle(style) = object {
-            style.name.clear();
             style.text_bottom_attachment = acadrust::objects::TextAttachmentType::TopOfTopLine;
         }
     }

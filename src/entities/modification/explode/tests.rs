@@ -129,6 +129,25 @@ fn test_explode_planar_lines_convert_ocs_to_wcs() {
 }
 
 #[test]
+fn test_explode_polyline2d_sits_at_its_elevation() {
+    let normal = Vector3::UNIT_X;
+    let mut heavy = Polyline2D::new();
+    heavy.normal = normal;
+    heavy.elevation = 2.0;
+    heavy.thickness = -4.0;
+    heavy.add_vertex(Vertex2D::new(Vector3::new(0.0, 0.0, 0.0)));
+    heavy.add_vertex(Vertex2D::new(Vector3::new(10.0, 0.0, 0.0)));
+    let parts = EntityType::Polyline2D(heavy).explode();
+    let [EntityType::Line(line)] = &parts[..] else {
+        panic!("expected one line, got {parts:?}");
+    };
+    let to_wcs = Matrix3::arbitrary_axis(normal);
+    assert_eq!(line.start, to_wcs * Vector3::new(0.0, 0.0, 2.0));
+    assert_eq!(line.end, to_wcs * Vector3::new(10.0, 0.0, 2.0));
+    assert_eq!(line.thickness, -4.0);
+}
+
+#[test]
 fn test_explode_hatch_clockwise_elliptic_edge_uses_geometric_parameters() {
     let mut path = BoundaryPath::new();
     path.edges.push(BoundaryEdge::EllipticArc(
@@ -735,6 +754,35 @@ fn test_explode_aligned_dimension_projects_onto_offset_line() {
 }
 
 #[test]
+fn test_default_dimension_text_follows_dimension_line() {
+    let mut dimension = DimensionLinear::horizontal(Vector3::ZERO, Vector3::new(10.0, 0.0, 0.0));
+    dimension.definition_point = Vector3::new(0.0, 5.0, 0.0);
+    let parts = EntityType::Dimension(Box::new(Dimension::Linear(dimension))).flatten();
+    let text = parts
+        .iter()
+        .find_map(|part| match part {
+            EntityType::MText(text) => Some(text),
+            _ => None,
+        })
+        .expect("dimension text");
+    assert_eq!(text.insertion_point, Vector3::new(5.0, 5.0, 0.0));
+
+    let mut positioned = DimensionLinear::horizontal(Vector3::ZERO, Vector3::new(10.0, 0.0, 0.0));
+    positioned.definition_point = Vector3::new(0.0, 5.0, 0.0);
+    positioned.base.text_user_positioned = true;
+    positioned.base.text_middle_point = Vector3::new(3.0, 8.0, 0.0);
+    let parts = EntityType::Dimension(Box::new(Dimension::Linear(positioned))).flatten();
+    let text = parts
+        .iter()
+        .find_map(|part| match part {
+            EntityType::MText(text) => Some(text),
+            _ => None,
+        })
+        .expect("positioned dimension text");
+    assert_eq!(text.insertion_point, Vector3::new(3.0, 8.0, 0.0));
+}
+
+#[test]
 fn test_explode_dimension_uses_dimstyle_geometry_and_formatting() {
     let mut dimension = DimensionLinear::horizontal(Vector3::ZERO, Vector3::new(10.0, 0.0, 0.0));
     dimension.definition_point = Vector3::new(0.0, 5.0, 0.0);
@@ -837,6 +885,34 @@ fn test_document_explode_dimension_resolves_named_dimstyle() {
 }
 
 #[test]
+fn test_document_explode_dimension_gives_its_block() {
+    let mut document = crate::document::CadDocument::new();
+    let mut block = crate::tables::BlockRecord::new("*D1");
+    block.handle = document.allocate_handle();
+    let mut drawn = Line::from_points(Vector3::new(0.0, 5.0, 0.0), Vector3::new(2.0, 5.0, 0.0));
+    drawn.common.color = Color::ByBlock;
+    let line = document.add_entity(EntityType::Line(drawn)).unwrap();
+    block.entity_handles.push(line);
+    document.block_records.add(block).unwrap();
+
+    let mut dimension = DimensionLinear::horizontal(Vector3::ZERO, Vector3::new(2.0, 0.0, 0.0));
+    dimension.definition_point = Vector3::new(0.0, 5.0, 0.0);
+    dimension.base.block_name = "*D1".to_owned();
+    dimension.base.common.color = Color::from_index(3);
+    let parts = document.explode_entity(&EntityType::Dimension(Box::new(Dimension::Linear(
+        dimension,
+    ))));
+
+    let [EntityType::Line(part)] = &parts[..] else {
+        panic!("expected the block's line, got {parts:?}");
+    };
+    assert_eq!(part.start, Vector3::new(0.0, 5.0, 0.0));
+    assert_eq!(part.end, Vector3::new(2.0, 5.0, 0.0));
+    assert_eq!(part.common.color, Color::from_index(3));
+    assert!(part.common.handle.is_valid());
+}
+
+#[test]
 fn test_explode_polyface_mesh() {
     let mut mesh = PolyfaceMesh::new();
     mesh.add_vertex(PolyfaceVertex::new(Vector3::new(0.0, 0.0, 0.0)));
@@ -915,6 +991,67 @@ fn test_native_table_graphics_have_grid_and_cell_text() {
             .count(),
         3
     );
+}
+
+/// Lowest and highest Y of the exploded grid lines, and the Y of the title text.
+fn table_rows_extent(table: Table) -> (f64, f64, f64) {
+    let parts = EntityType::Table(Box::new(table)).explode();
+    let ys: Vec<f64> = parts
+        .iter()
+        .filter_map(|part| match part {
+            EntityType::Line(line) => Some([line.start.y, line.end.y]),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let title = parts
+        .iter()
+        .find_map(|part| match part {
+            EntityType::MText(text) if text.value == "Title" => Some(text.insertion_point.y),
+            _ => None,
+        })
+        .unwrap();
+    (
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        title,
+    )
+}
+
+fn three_row_table() -> Table {
+    let mut table = Table::new(Vector3::new(10.0, 50.0, 0.0), 3, 2);
+    table.set_uniform_row_height(4.0);
+    table.set_uniform_column_width(20.0);
+    table.set_cell_text(0, 0, "Title");
+    table
+}
+
+#[test]
+fn test_native_table_rows_flow_down_from_the_insertion_point() {
+    // AutoCAD's default: the insertion point is the top-left corner, the
+    // title row sits right under it and the rows grow toward -Y, inside the
+    // table's own bounding box.
+    let table = three_row_table();
+    let bbox = table.bounding_box();
+    let (min, max, title) = table_rows_extent(table);
+    assert_eq!((min, max), (38.0, 50.0));
+    assert_eq!((bbox.min.y, bbox.max.y), (min, max));
+    assert_eq!(title, 48.0);
+}
+
+#[test]
+fn test_native_table_flowing_up_grows_from_its_bottom_edge() {
+    let mut table = three_row_table();
+    table.legacy_style_override = Some(LegacyTableStyleOverride {
+        flow_direction: Some(1),
+        ..Default::default()
+    });
+    assert!(table.rows_flow_up());
+    let bbox = table.bounding_box();
+    let (min, max, title) = table_rows_extent(table);
+    assert_eq!((min, max), (50.0, 62.0));
+    assert_eq!((bbox.min.y, bbox.max.y), (min, max));
+    assert_eq!(title, 52.0);
 }
 
 #[test]

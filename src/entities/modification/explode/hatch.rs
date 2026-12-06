@@ -97,8 +97,22 @@ struct LoopGeometry {
 /// API.  A solid or gradient HATCH returns an empty vector, matching native
 /// ACAD EXPLODE (the source object survives).
 pub(super) fn explode_hatch(hatch: &Hatch) -> Vec<EntityType> {
+    explode_hatch_bounded(hatch, MAX_HATCH_PATTERN_LINES).unwrap_or_default()
+}
+
+/// Most pattern lines (LINE and POINT parts) one patterned hatch explodes
+/// into, after AutoCAD's `HPMAXLINES` default. A denser pattern (a tiny
+/// pattern scale over a large boundary) is not generated at all: it would be
+/// solid black at any zoom that shows it, and without a bound one hatch could
+/// emit tens of millions of segments.
+pub(crate) const MAX_HATCH_PATTERN_LINES: usize = 1_000_000;
+
+/// [`explode_hatch`] with an explicit bound: `None` when the pattern needs
+/// more than `max_parts` parts (checked before the scan lines are listed and
+/// while they are walked, so nothing beyond the bound is built).
+pub(crate) fn explode_hatch_bounded(hatch: &Hatch, max_parts: usize) -> Option<Vec<EntityType>> {
     if hatch.is_solid || hatch.gradient_color.enabled || hatch.pattern.lines.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
 
     let mut bounds = Bounds::empty();
@@ -112,93 +126,76 @@ pub(super) fn explode_hatch(hatch: &Hatch) -> Vec<EntityType> {
         .filter(|l| l.polygon.len() >= 3)
         .collect();
     if loops.is_empty() || !bounds.valid() {
-        return Vec::new();
+        return Some(Vec::new());
     }
+    let parents = loop_parents(&loops);
 
-    let scale = if hatch.pattern_scale.is_finite() && hatch.pattern_scale.abs() > EPS {
-        hatch.pattern_scale.abs()
-    } else {
-        1.0
-    };
+    // DWG and DXF store the definition lines already rotated by
+    // `pattern_angle`, scaled by `pattern_scale` and, for a double hatch,
+    // with both families present (DXF 53/43-46/49 are the transformed
+    // values; 52/41/77 only describe them).  `Hatch::set_pattern_angle` and
+    // `set_pattern_scale` keep that invariant, so the lines are used as
+    // stored here.
+    // Spline edges are flattened once here: every scan line crosses them, and
+    // evaluating the NURBS again per scan line made a long spline boundary
+    // cost (scan lines x spans) evaluations.
+    let splines = spline_polylines(hatch);
     let mut result = Vec::new();
     for line in &hatch.pattern.lines {
         let dash_lengths: Vec<f64> = line
             .dash_lengths
             .iter()
+            .copied()
             .filter(|d| d.is_finite())
-            .map(|d| *d * scale)
             .collect();
-        // DXF's double-pattern bit requests a second family rotated by 90°.
-        // The second family uses the same dash phase and spacing, rotated
-        // around the recorded hatch pattern origin.
-        let family_count = if hatch.is_double { 2 } else { 1 };
-        for family in 0..family_count {
-            let mut angle = line.angle
-                + if family == 1 {
-                    std::f64::consts::FRAC_PI_2
-                } else {
-                    0.0
-                };
-            // DXF stores the definition-line angle and the HATCH rotation
-            // independently.  `pattern_angle` is therefore applied exactly once
-            // here, after parsing.  Pattern builders that have already folded the
-            // rotation into line.angle leave pattern_angle at zero.
-            angle += hatch.pattern_angle;
-            if !angle.is_finite() {
+        if !line.angle.is_finite() {
+            continue;
+        }
+        let dir = Vector2::new(line.angle.cos(), line.angle.sin()).normalize();
+        if dir.length_squared() < EPS {
+            continue;
+        }
+        let mut offset = line.offset;
+        if offset.length_squared() < EPS {
+            // A zero offset is legal for a single definition line.  Avoid an
+            // unbounded loop while preserving that one line.
+            offset = Vector2::ZERO;
+        }
+        let origin = line.base_point;
+        let line_count = line_indices(origin, offset, dir, &bounds, max_parts)?;
+        for index in line_count {
+            let p = origin + offset * index as f64;
+            let intersections = line_intersections(hatch, &splines, p, dir);
+            if intersections.len() < 2 {
                 continue;
             }
-            let dir = Vector2::new(angle.cos(), angle.sin()).normalize();
-            if dir.length_squared() < EPS {
-                continue;
-            }
-            let mut offset = line.offset * scale;
-            if family == 1 {
-                offset = Vector2::new(-offset.y, offset.x);
-            }
-            if offset.length_squared() < EPS {
-                // A zero offset is legal for a single definition line.  Avoid an
-                // unbounded loop while preserving that one line.
-                offset = Vector2::ZERO;
-            }
-            let origin = if family == 1 {
-                let hatch_origin = hatch.pattern_origin();
-                let q = line.base_point - hatch_origin;
-                hatch_origin + Vector2::new(-q.y, q.x)
-            } else {
-                line.base_point
-            };
-            let line_count = line_indices(origin, offset, dir, &bounds);
-            for index in line_count {
-                let p = origin + offset * index as f64;
-                let intersections = line_intersections(hatch, p, dir);
-                if intersections.len() < 2 {
+            for pair in intersections.windows(2) {
+                let (ta, tb) = (pair[0], pair[1]);
+                if tb - ta <= INTERSECTION_EPS {
                     continue;
                 }
-                for pair in intersections.windows(2) {
-                    let (ta, tb) = (pair[0], pair[1]);
-                    if tb - ta <= INTERSECTION_EPS {
-                        continue;
-                    }
-                    let mid = p + dir * ((ta + tb) * 0.5);
-                    if !inside_fill(mid, &loops, hatch.style) {
-                        continue;
-                    }
-                    if dash_lengths.is_empty() {
-                        emit_line(
-                            &mut result,
-                            p + dir * ta,
-                            p + dir * tb,
-                            hatch,
-                            &normal_basis(hatch.normal),
-                        );
-                    } else {
-                        emit_dashes(&mut result, p, dir, ta, tb, &dash_lengths, hatch);
-                    }
+                let mid = p + dir * ((ta + tb) * 0.5);
+                if !inside_fill(mid, &loops, &parents, hatch.style) {
+                    continue;
+                }
+                if dash_lengths.is_empty() {
+                    emit_line(
+                        &mut result,
+                        p + dir * ta,
+                        p + dir * tb,
+                        hatch,
+                        &normal_basis(hatch.normal),
+                    );
+                } else {
+                    emit_dashes(&mut result, p, dir, ta, tb, &dash_lengths, hatch, max_parts);
+                }
+                if result.len() > max_parts {
+                    return None;
                 }
             }
         }
     }
-    result
+    Some(result)
 }
 
 fn normal_basis(normal: Vector3) -> Matrix3 {
@@ -209,15 +206,28 @@ fn normal_basis(normal: Vector3) -> Matrix3 {
     })
 }
 
-fn line_indices(origin: Vector2, offset: Vector2, dir: Vector2, bounds: &Bounds) -> Vec<i32> {
-    if offset.length_squared() < EPS {
-        return vec![0];
+/// Scan line indices, or `None` when there would be more than `max_lines`.
+///
+/// Line `k` of a family runs through `origin + k * offset` along `dir`. The
+/// offset may slide along the line as well as across it (brick and stair
+/// patterns, any definition whose file offset has a non-zero delta-x), so
+/// the lines are counted across `dir`: only the part of the offset normal to
+/// the line spaces them.
+fn line_indices(
+    origin: Vector2,
+    offset: Vector2,
+    dir: Vector2,
+    bounds: &Bounds,
+    max_lines: usize,
+) -> Option<Vec<i64>> {
+    let normal = Vector2::new(-dir.y, dir.x);
+    let signed_spacing = offset.dot(&normal);
+    if offset.length_squared() < EPS || signed_spacing.abs() <= EPS * offset.length().max(1.0) {
+        // Every line of the family is the same line.
+        return Some(vec![0]);
     }
-    let diagonal = bounds.diagonal().max(1.0);
-    let spacing = offset.length();
-    // The projection of all boundary points onto the offset direction gives a
+    // The projection of the boundary extents across the lines gives a
     // tighter range than an arbitrary world-size cap.
-    let normal = offset.normalize();
     let corners = [
         bounds.min,
         Vector2::new(bounds.max.x, bounds.min.y),
@@ -227,23 +237,28 @@ fn line_indices(origin: Vector2, offset: Vector2, dir: Vector2, bounds: &Bounds)
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for c in corners {
-        let q = (c - origin).dot(&normal);
-        lo = lo.min(q);
-        hi = hi.max(q);
+        let index = (c - origin).dot(&normal) / signed_spacing;
+        lo = lo.min(index);
+        hi = hi.max(index);
     }
-    let mut first = (lo / spacing).floor() as i32 - 2;
-    let mut last = (hi / spacing).ceil() as i32 + 2;
-    // Degenerate or malformed offsets should still produce a finite result.
-    let cap = (diagonal / spacing).ceil() as i32 + 8;
-    first = first.max(-cap);
-    last = last.min(cap);
-    // Keep the unused argument explicit: it documents that direction controls
-    // the line while offset controls family spacing.
-    let _ = dir;
+    let spacing = signed_spacing.abs();
+    let first = lo.floor() - 2.0;
+    let last = hi.ceil() + 2.0;
+    // The indices count from the definition line's base point, which may lie
+    // far away from the boundary, so bound the number of lines rather than
+    // the index itself.  Degenerate or malformed offsets still produce a
+    // finite result.
+    let cap = (bounds.diagonal().max(1.0) / spacing).ceil() + 8.0;
+    if !(first.is_finite() && last.is_finite() && last - first <= cap) {
+        return Some(Vec::new());
+    }
+    if last - first > max_lines as f64 {
+        return None;
+    }
     // ACAD walks the visible scan lines from the positive offset side
     // toward the negative side (the order is observable in the generated
     // entity handles), so preserve that deterministic ordering.
-    (first..=last).rev().collect()
+    Some((first as i64..=last as i64).rev().collect())
 }
 
 fn emit_line(result: &mut Vec<EntityType>, a: Vector2, b: Vector2, hatch: &Hatch, basis: &Matrix3) {
@@ -274,6 +289,7 @@ fn emit_dashes(
     tb: f64,
     dashes: &[f64],
     hatch: &Hatch,
+    max_parts: usize,
 ) {
     let total: f64 = dashes.iter().map(|d| d.abs()).sum();
     if total <= EPS {
@@ -296,12 +312,19 @@ fn emit_dashes(
         element += 1;
     }
     let mut remaining = (dashes[element].abs() - phase).max(0.0);
-    while t < tb - EPS {
-        let next = (t + remaining).min(tb);
+    // Stops just past `max_parts`; the caller then gives the hatch up.
+    while t < tb - EPS && result.len() <= max_parts {
+        let end = t + remaining;
+        let next = end.min(tb);
         let value = dashes[element];
         if value > EPS {
             let basis = normal_basis(hatch.normal);
             emit_line(result, origin + dir * t, origin + dir * next, hatch, &basis);
+        }
+        if end > tb + EPS {
+            // The element runs past the boundary: whatever follows it (a dot
+            // in particular) lies outside.
+            break;
         }
         t = next;
         element = (element + 1) % dashes.len();
@@ -534,8 +557,54 @@ fn angle_on_arc(theta: f64, start: f64, end: f64, ccw: bool) -> bool {
     d <= sweep + INTERSECTION_EPS
 }
 
-fn line_intersections(hatch: &Hatch, p: Vector2, d: Vector2) -> Vec<f64> {
+/// Segments per bounding box of a [`SampledSpline`].
+const SPLINE_CHUNK: usize = 32;
+
+/// A spline edge flattened once, with one bounding box per run of
+/// [`SPLINE_CHUNK`] segments so a scan line skips the runs it cannot cross.
+struct SampledSpline {
+    points: Vec<Vector2>,
+    chunks: Vec<Bounds>,
+}
+
+impl SampledSpline {
+    fn new(points: Vec<Vector2>) -> Self {
+        let chunks = (0..points.len().saturating_sub(1))
+            .step_by(SPLINE_CHUNK)
+            .map(|start| {
+                let mut bounds = Bounds::empty();
+                for p in &points[start..(start + SPLINE_CHUNK + 1).min(points.len())] {
+                    bounds.add(*p);
+                }
+                bounds
+            })
+            .collect();
+        Self { points, chunks }
+    }
+}
+
+/// Sampled spline edges, in boundary order (paths, then edges).
+fn spline_polylines(hatch: &Hatch) -> Vec<SampledSpline> {
+    hatch
+        .paths
+        .iter()
+        .flat_map(|path| path.edges.iter())
+        .filter_map(|edge| match edge {
+            BoundaryEdge::Spline(e) => Some(SampledSpline::new(spline_samples(e))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `splines` holds [`spline_polylines`] of the same hatch.
+fn line_intersections(
+    hatch: &Hatch,
+    splines: &[SampledSpline],
+    p: Vector2,
+    d: Vector2,
+) -> Vec<f64> {
     let mut out = Vec::new();
+    let mut splines = splines.iter();
     for path in &hatch.paths {
         for edge in &path.edges {
             match edge {
@@ -566,7 +635,11 @@ fn line_intersections(hatch: &Hatch, p: Vector2, d: Vector2) -> Vec<f64> {
                     intersect_ellipse_arc(p, d, e, start, end, &mut out);
                 }
                 BoundaryEdge::Polyline(e) => intersect_polyline(p, d, e, &mut out),
-                BoundaryEdge::Spline(e) => intersect_spline(p, d, e, &mut out),
+                BoundaryEdge::Spline(_) => {
+                    if let Some(spline) = splines.next() {
+                        intersect_sampled_spline(p, d, spline, &mut out);
+                    }
+                }
             }
         }
     }
@@ -680,18 +753,34 @@ fn intersect_polyline(p: Vector2, d: Vector2, e: &PolylineEdge, out: &mut Vec<f6
     }
 }
 
-fn intersect_spline(p: Vector2, d: Vector2, e: &SplineEdge, out: &mut Vec<f64>) {
-    let points = spline_samples(e);
-    for pair in points.windows(2) {
-        intersect_line_segment(
-            p,
-            d,
-            &LineEdge {
-                start: pair[0],
-                end: pair[1],
-            },
-            out,
-        );
+fn intersect_sampled_spline(p: Vector2, d: Vector2, spline: &SampledSpline, out: &mut Vec<f64>) {
+    for (index, bounds) in spline.chunks.iter().enumerate() {
+        // All four corners strictly on one side: the line misses this run.
+        let sides = [
+            bounds.min,
+            Vector2::new(bounds.max.x, bounds.min.y),
+            bounds.max,
+            Vector2::new(bounds.min.x, bounds.max.y),
+        ]
+        .map(|corner| d.cross(&(corner - p)));
+        if sides.iter().all(|s| *s > INTERSECTION_EPS)
+            || sides.iter().all(|s| *s < -INTERSECTION_EPS)
+        {
+            continue;
+        }
+        let start = index * SPLINE_CHUNK;
+        let end = (start + SPLINE_CHUNK + 1).min(spline.points.len());
+        for pair in spline.points[start..end].windows(2) {
+            intersect_line_segment(
+                p,
+                d,
+                &LineEdge {
+                    start: pair[0],
+                    end: pair[1],
+                },
+                out,
+            );
+        }
     }
 }
 
@@ -714,39 +803,51 @@ fn bulge_arc(
     (center, radius, s, e, theta > 0.0)
 }
 
-fn inside_fill(point: Vector2, loops: &[LoopGeometry], style: HatchStyleType) -> bool {
+/// Nesting of the loops, as the solid fill computes it: the parent of a loop
+/// is the smallest loop that contains its first vertex.
+fn loop_parents(loops: &[LoopGeometry]) -> Vec<Option<usize>> {
+    let area = |l: &LoopGeometry| {
+        l.polygon
+            .iter()
+            .zip(l.polygon.iter().cycle().skip(1))
+            .take(l.polygon.len())
+            .map(|(a, b)| a.cross(b))
+            .sum::<f64>()
+            .abs()
+            * 0.5
+    };
+    loops
+        .iter()
+        .enumerate()
+        .map(|(index, l)| {
+            let sample = l.polygon[0];
+            loops
+                .iter()
+                .enumerate()
+                .filter(|&(other, candidate)| other != index && point_in_polygon(sample, &candidate.polygon))
+                .min_by(|a, b| area(a.1).partial_cmp(&area(b.1)).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(other, _)| other)
+        })
+        .collect()
+}
+
+fn inside_fill(point: Vector2, loops: &[LoopGeometry], parents: &[Option<usize>], style: HatchStyleType) -> bool {
     let contains: Vec<bool> = loops
         .iter()
         .map(|l| point_in_polygon(point, &l.polygon))
         .collect();
     match style {
         HatchStyleType::Ignore => contains.iter().any(|v| *v),
-        HatchStyleType::Outer => {
-            // The outermost loop is the one with the largest area.  ACAD's
-            // OUTER style ignores all nested islands.
-            let outer = loops
-                .iter()
-                .enumerate()
-                .max_by(|(_, a), (_, b)| {
-                    polygon_area(&a.polygon)
-                        .abs()
-                        .partial_cmp(&polygon_area(&b.polygon).abs())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|(i, _)| i);
-            outer.map_or(false, |i| contains[i])
-        }
+        // OUTER fills every outermost area and stops at its first island,
+        // with the nesting of the solid fill of the same hatch: inside an
+        // outermost loop and inside none of its islands.
+        HatchStyleType::Outer => (0..loops.len()).any(|outer| {
+            parents[outer].is_none()
+                && contains[outer]
+                && !(0..loops.len()).any(|island| parents[island] == Some(outer) && contains[island])
+        }),
         HatchStyleType::Normal => contains.into_iter().filter(|v| *v).count() % 2 == 1,
     }
-}
-
-fn polygon_area(poly: &[Vector2]) -> f64 {
-    poly.iter()
-        .zip(poly.iter().cycle().skip(1))
-        .take(poly.len())
-        .map(|(a, b)| a.cross(b))
-        .sum::<f64>()
-        * 0.5
 }
 
 fn point_in_polygon(point: Vector2, poly: &[Vector2]) -> bool {
@@ -773,32 +874,210 @@ fn point_segment_distance(p: Vector2, a: Vector2, b: Vector2) -> f64 {
     p.distance(&(a + v * t))
 }
 
+// ── area ─────────────────────────────────────────────────────────────────────
+
+/// The filled area of a hatch, as its `Area` property reports it: each loop's
+/// exact area (arcs and elliptic arcs integrated, splines finely sampled),
+/// with islands subtracted according to the hatch style.
+pub(crate) fn hatch_area(hatch: &Hatch) -> Option<f64> {
+    let loops: Vec<(f64, Vec<Vector2>)> = hatch
+        .paths
+        .iter()
+        .filter_map(|path| {
+            let polygon = path_polygon(path, &mut Bounds::empty());
+            (polygon.len() >= 3).then(|| (loop_area(path).abs(), polygon))
+        })
+        .collect();
+    if loops.is_empty() {
+        return None;
+    }
+    let total = loops
+        .iter()
+        .enumerate()
+        .map(|(i, (area, polygon))| {
+            let depth = loops
+                .iter()
+                .enumerate()
+                .filter(|(j, (outer, outer_polygon))| {
+                    *j != i && *outer > *area && loop_inside(polygon, outer_polygon)
+                })
+                .count();
+            let sign = match (hatch.style, depth) {
+                (_, 0) => 1.0,
+                (HatchStyleType::Ignore, _) => 0.0,
+                (HatchStyleType::Outer, d) if d > 1 => 0.0,
+                (_, d) if d % 2 == 1 => -1.0,
+                _ => 1.0,
+            };
+            sign * area
+        })
+        .sum::<f64>();
+    total.is_finite().then_some(total.max(0.0))
+}
+
+/// Signed area enclosed by a boundary loop (counter-clockwise positive), by
+/// Green's theorem over its edges; a gap between consecutive edges closes
+/// with a straight segment.
+fn loop_area(path: &BoundaryPath) -> f64 {
+    let mut twice = 0.0;
+    let mut ends: Vec<(Vector2, Vector2)> = Vec::new();
+    for edge in &path.edges {
+        let Some((integral, start, end)) = edge_integral(edge) else {
+            continue;
+        };
+        twice += integral;
+        ends.push((start, end));
+    }
+    for i in 0..ends.len() {
+        twice += ends[i].1.cross(&ends[(i + 1) % ends.len()].0);
+    }
+    twice / 2.0
+}
+
+/// `∮ x dy − y dx` along one edge, with the edge's start and end points.
+fn edge_integral(edge: &BoundaryEdge) -> Option<(f64, Vector2, Vector2)> {
+    // The parameter range an arc edge runs over, in its direction of travel.
+    let range = |start: f64, end: f64, ccw: bool| {
+        if ccw {
+            (start, start + oriented_sweep(start, end, true))
+        } else {
+            (-start, -start - oriented_sweep(-start, -end, false))
+        }
+    };
+    Some(match edge {
+        BoundaryEdge::Line(e) => (e.start.cross(&e.end), e.start, e.end),
+        BoundaryEdge::CircularArc(e) => {
+            let (a, b) = range(e.start_angle, e.end_angle, e.counter_clockwise);
+            let (c, r) = (e.center, e.radius);
+            let at = |t: f64| c + Vector2::new(r * t.cos(), r * t.sin());
+            let integral =
+                r * r * (b - a) + r * c.x * (b.sin() - a.sin()) - r * c.y * (b.cos() - a.cos());
+            (integral, at(a), at(b))
+        }
+        BoundaryEdge::EllipticArc(e) => {
+            let (a, b) = range(e.start_angle, e.end_angle, e.counter_clockwise);
+            let (c, major) = (e.center, e.major_axis_endpoint);
+            let minor = Vector2::new(-major.y, major.x) * e.minor_axis_ratio;
+            let at = |t: f64| c + major * t.cos() + minor * t.sin();
+            let integral = major.cross(&minor) * (b - a)
+                + c.cross(&major) * (b.cos() - a.cos())
+                + c.cross(&minor) * (b.sin() - a.sin());
+            (integral, at(a), at(b))
+        }
+        BoundaryEdge::Polyline(e) => {
+            let v = &e.vertices;
+            let first = v.first()?;
+            let segments = if e.is_closed { v.len() } else { v.len() - 1 };
+            let integral = (0..segments)
+                .map(|i| {
+                    let (p, q) = (v[i], v[(i + 1) % v.len()]);
+                    let chord = Vector2::new(p.x, p.y).cross(&Vector2::new(q.x, q.y));
+                    let theta = 4.0 * p.z.atan();
+                    let half_sin = (theta / 2.0).sin();
+                    if half_sin.abs() < EPS {
+                        return chord;
+                    }
+                    let r = ((q.x - p.x).hypot(q.y - p.y)) / (2.0 * half_sin.abs());
+                    chord + r * r * (theta - theta.sin())
+                })
+                .sum::<f64>();
+            let last = if e.is_closed { first } else { v.last()? };
+            (
+                integral,
+                Vector2::new(first.x, first.y),
+                Vector2::new(last.x, last.y),
+            )
+        }
+        BoundaryEdge::Spline(e) => {
+            let points: Vec<Vector2> = if e.control_points.len() >= 2 {
+                let cps: Vec<Vector3> = e
+                    .control_points
+                    .iter()
+                    .map(|p| Vector3::new(p.x, p.y, 0.0))
+                    .collect();
+                let weights: Vec<f64> = if e.rational {
+                    e.control_points.iter().map(|p| p.z).collect()
+                } else {
+                    vec![1.0; cps.len()]
+                };
+                let degree = usize::try_from(e.degree).unwrap_or(3).max(1);
+                eval_nurbs(degree, &cps, &weights, &e.knots, 256)
+                    .into_iter()
+                    .map(|p| Vector2::new(p.x, p.y))
+                    .collect()
+            } else {
+                e.fit_points.clone()
+            };
+            let integral = points.windows(2).map(|w| w[0].cross(&w[1])).sum::<f64>();
+            (integral, *points.first()?, *points.last()?)
+        }
+    })
+}
+
+/// Whether loop `inner` lies inside loop `outer`, judged at a point well
+/// inside `inner`: neighbouring loops that share an edge overlap only along
+/// it, so a corner can fall a drafting tolerance inside the other loop.
+fn loop_inside(inner: &[Vector2], outer: &[Vector2]) -> bool {
+    point_in_polygon(interior_point(inner), outer)
+}
+
+/// The middle of the widest span of `poly` along the horizontal line through
+/// the middle of its bounding box.
+fn interior_point(poly: &[Vector2]) -> Vector2 {
+    let (lo, hi) = poly
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.y), hi.max(p.y))
+        });
+    let y = (lo + hi) / 2.0;
+    let mut xs: Vec<f64> = (0..poly.len())
+        .filter_map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            ((a.y > y) != (b.y > y)).then(|| a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y))
+        })
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    xs.chunks_exact(2)
+        .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+        .map_or(poly[0], |span| Vector2::new((span[0] + span[1]) / 2.0, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::entities::hatch::{BoundaryPathFlags, HatchPattern, HatchPatternLine};
 
     fn square_hatch() -> Hatch {
+        square_hatch_at(0.0)
+    }
+
+    /// A 10 x 10 square hatch with its lower left corner at (`at`, `at`).
+    fn square_hatch_at(at: f64) -> Hatch {
         let mut h = Hatch::with_pattern(HatchPattern::new("TEST"));
         let mut p = BoundaryPath::with_flags(BoundaryPathFlags::EXTERNAL);
-        p.add_edge(BoundaryEdge::Line(LineEdge {
-            start: Vector2::new(0.0, 0.0),
-            end: Vector2::new(10.0, 0.0),
-        }));
-        p.add_edge(BoundaryEdge::Line(LineEdge {
-            start: Vector2::new(10.0, 0.0),
-            end: Vector2::new(10.0, 10.0),
-        }));
-        p.add_edge(BoundaryEdge::Line(LineEdge {
-            start: Vector2::new(10.0, 10.0),
-            end: Vector2::new(0.0, 10.0),
-        }));
-        p.add_edge(BoundaryEdge::Line(LineEdge {
-            start: Vector2::new(0.0, 10.0),
-            end: Vector2::new(0.0, 0.0),
-        }));
+        for (a, b) in [
+            ((0.0, 0.0), (10.0, 0.0)),
+            ((10.0, 0.0), (10.0, 10.0)),
+            ((10.0, 10.0), (0.0, 10.0)),
+            ((0.0, 10.0), (0.0, 0.0)),
+        ] {
+            p.add_edge(BoundaryEdge::Line(LineEdge {
+                start: Vector2::new(a.0 + at, a.1 + at),
+                end: Vector2::new(b.0 + at, b.1 + at),
+            }));
+        }
         h.add_path(p);
         h
+    }
+
+    fn lines(parts: &[EntityType]) -> Vec<&Line> {
+        parts
+            .iter()
+            .map(|e| match e {
+                EntityType::Line(line) => line,
+                _ => panic!("expected only LINEs"),
+            })
+            .collect()
     }
 
     #[test]
@@ -894,31 +1173,108 @@ mod tests {
     }
 
     #[test]
-    fn double_pattern_adds_the_perpendicular_family() {
+    fn double_pattern_uses_the_stored_families() {
+        // DWG and DXF store both families of a double hatch as definition
+        // lines; the double flag must not add a third one.
         let mut h = square_hatch();
         h.is_double = true;
+        for angle in [0.0, std::f64::consts::FRAC_PI_2] {
+            h.pattern.lines.push(HatchPatternLine {
+                angle,
+                base_point: Vector2::new(1.0, 1.0),
+                offset: Vector2::new(-angle.sin(), angle.cos()) * 2.0,
+                dash_lengths: Vec::new(),
+            });
+        }
+        let parts = explode_hatch(&h);
+        let lines = lines(&parts);
+        let horizontal = lines
+            .iter()
+            .filter(|line| (line.start.y - line.end.y).abs() < 1e-7)
+            .count();
+        let vertical = lines
+            .iter()
+            .filter(|line| (line.start.x - line.end.x).abs() < 1e-7)
+            .count();
+        assert_eq!((horizontal, vertical, lines.len()), (5, 5, 10));
+    }
+
+    #[test]
+    fn stored_lines_are_not_scaled_or_rotated_again() {
+        // A hatch read from DWG/DXF with scale 0.1 and angle 0.5: the
+        // definition line (spacing 10 at 0 rad) is stored transformed.
+        let mut h = square_hatch();
+        h.pattern_scale = 0.1;
+        h.pattern_angle = 0.5;
+        let normal = Vector2::new(-(0.5f64).sin(), (0.5f64).cos());
         h.pattern.lines.push(HatchPatternLine {
-            angle: 0.0,
+            angle: 0.5,
             base_point: Vector2::ZERO,
-            offset: Vector2::new(0.0, 2.0),
+            offset: normal * 1.0,
             dash_lengths: Vec::new(),
         });
         let parts = explode_hatch(&h);
-        assert!(parts.len() >= 8);
-        let horizontal = parts
+        let mut distances: Vec<f64> = lines(&parts)
             .iter()
-            .filter(|e| match e {
-                EntityType::Line(line) => (line.start.y - line.end.y).abs() < 1e-7,
-                _ => false,
+            .map(|line| {
+                let d = line.end - line.start;
+                assert!((d.y.atan2(d.x).rem_euclid(std::f64::consts::PI) - 0.5).abs() < 1e-7);
+                line.start.x * normal.x + line.start.y * normal.y
             })
-            .count();
-        let vertical = parts
+            .collect();
+        distances.sort_by(f64::total_cmp);
+        assert!(distances.len() > 5);
+        for pair in distances.windows(2) {
+            assert!((pair[1] - pair[0] - 1.0).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn pattern_setters_store_transformed_lines() {
+        let mut h = square_hatch();
+        h.pattern.lines.push(HatchPatternLine {
+            angle: 0.0,
+            base_point: Vector2::new(0.0, 5.0),
+            offset: Vector2::new(0.0, 10.0),
+            dash_lengths: Vec::new(),
+        });
+        h.set_pattern_scale(0.2);
+        h.set_pattern_angle(std::f64::consts::FRAC_PI_2);
+        // Setting the same values again must not transform the lines again.
+        h.set_pattern_scale(0.2);
+        h.set_pattern_angle(std::f64::consts::FRAC_PI_2);
+        let parts = explode_hatch(&h);
+        let mut xs: Vec<f64> = lines(&parts)
             .iter()
-            .filter(|e| match e {
-                EntityType::Line(line) => (line.start.x - line.end.x).abs() < 1e-7,
-                _ => false,
+            .map(|line| {
+                assert!((line.start.x - line.end.x).abs() < 1e-7);
+                line.start.x
             })
-            .count();
-        assert!(horizontal >= 4 && vertical >= 4);
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        let expected = [1.0, 3.0, 5.0, 7.0, 9.0];
+        assert_eq!(xs.len(), expected.len());
+        for (x, e) in xs.iter().zip(expected) {
+            assert!((x - e).abs() < 1e-7, "{xs:?}");
+        }
+    }
+
+    #[test]
+    fn boundary_far_from_the_base_point_gets_all_lines() {
+        let mut h = square_hatch_at(1000.0);
+        h.pattern.lines.push(HatchPatternLine {
+            angle: 0.0,
+            base_point: Vector2::new(0.0, 0.5),
+            offset: Vector2::new(0.0, 1.0),
+            dash_lengths: Vec::new(),
+        });
+        let parts = explode_hatch(&h);
+        let mut ys: Vec<f64> = lines(&parts).iter().map(|line| line.start.y).collect();
+        ys.sort_by(f64::total_cmp);
+        let expected: Vec<f64> = (0..10).map(|i| 1000.5 + i as f64).collect();
+        assert_eq!(ys.len(), expected.len(), "{ys:?}");
+        for (y, e) in ys.iter().zip(expected) {
+            assert!((y - e).abs() < 1e-7, "{ys:?}");
+        }
     }
 }

@@ -1,15 +1,30 @@
-//! Native DXF round-trip content preserves modern table instance styles.
+//! Modern table instance formats projected into the legacy cells an
+//! ACAD_TABLE record writes in DXF (ArqStudioCAD, verified by native
+//! ProgeCAD reopening).
+//!
+//! Since the upstream merge of 2026-12-06 the original modern table is kept
+//! by upstream's own round-trip content (`objects::table_entity_roundtrip`:
+//! `ACAD_XREC_ROUNDTRIP` → `ACAD_ROUNDTRIP_2008_TABLE_ENTITY` → TABLECONTENT),
+//! written from the table before it is projected. What stays ours is the
+//! projection itself: asserted margins, row-type text heights and shared
+//! borders written into the legacy cells, so readers that only see those
+//! show the table as its modern format does. A table whose extension
+//! dictionary already holds a round-trip record (a vendor's, or one read
+//! from the file) is left as it is.
 use crate::entities::EntityType;
-use crate::objects::{DictionaryCloningFlags, ObjectType, XRecord, XRecordEntry};
-use crate::types::DxfVersion;
+use crate::objects::ObjectType;
+use crate::types::{DxfVersion, Handle};
 use crate::CadDocument;
 use std::borrow::Cow;
 
-pub(super) fn prepare(document: &mut Cow<'_, CadDocument>, version: DxfVersion) {
+/// The tables to project, decided before any round-trip content is added:
+/// those with a modern base or row style and no round-trip record of their
+/// own yet.
+pub(super) fn tables_to_project(document: &CadDocument, version: DxfVersion) -> Vec<Handle> {
     if version < DxfVersion::AC1024 {
-        return;
+        return Vec::new();
     }
-    let tables = document
+    document
         .entities()
         .filter_map(|entity| {
             let EntityType::Table(table) = entity else {
@@ -28,45 +43,33 @@ pub(super) fn prepare(document: &mut Cow<'_, CadDocument>, version: DxfVersion) 
                     return None;
                 }
             }
-            Some(table.as_ref().clone())
+            Some(table.common.handle)
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// Projects the modern formats of `tables` into their legacy cells, after
+/// upstream has kept the original in its round-trip content.
+pub(super) fn project(document: &mut Cow<'_, CadDocument>, tables: &[Handle]) {
     if tables.is_empty() {
         return;
     }
     let doc = document.to_mut();
-    for mut content in tables {
-        let table_handle = content.common.handle;
-        let dictionary = doc.ensure_extension_dictionary(content.common.handle);
-        let record_handle = doc.allocate_handle();
-        let content_handle = doc.allocate_handle();
-        content.common.handle = content_handle;
-        content.common.owner_handle = record_handle;
-        content.common.xdictionary_handle = None;
-        // Reactors belong to the original drawing entity, not the new helper object.
-        content.common.reactors.clear();
-        let mut record = XRecord::named("ACAD_XREC_ROUNDTRIP");
-        record.handle = record_handle;
-        record.owner = dictionary;
-        record.reactors = vec![dictionary];
-        record.cloning_flags = DictionaryCloningFlags::KeepExisting;
-        record.entries = vec![
-            XRecordEntry::string(102, "ACAD_ROUNDTRIP_2008_TABLE_ENTITY"),
-            XRecordEntry::handle(360, content_handle),
-            XRecordEntry::int16(70, 2),
-            XRecordEntry::int32(90, 1),
-            XRecordEntry::point3d(10, 0.0, 0.0, 0.0),
-            XRecordEntry::int32(90, 0),
-            XRecordEntry::int32(90, 4),
-        ];
-        doc.objects
-            .insert(content_handle, ObjectType::TableContent(content));
-        doc.objects
-            .insert(record_handle, ObjectType::XRecord(record));
-        if let Some(ObjectType::Dictionary(value)) = doc.objects.get_mut(&dictionary) {
-            value.add_entry("ACAD_XREC_ROUNDTRIP", record_handle);
+    for &handle in tables {
+        // The round-trip record upstream added answers to its dictionary,
+        // as AutoCAD writes it (checked by ProgeCAD's reopening).
+        if let Some(dictionary) = doc.extension_dictionary_handle(handle) {
+            let record = match doc.objects.get(&dictionary) {
+                Some(ObjectType::Dictionary(value)) => value.get("ACAD_XREC_ROUNDTRIP"),
+                _ => None,
+            };
+            if let Some(Some(ObjectType::XRecord(record))) = record.map(|r| doc.objects.get_mut(&r)) {
+                if record.reactors.is_empty() {
+                    record.reactors = vec![dictionary];
+                }
+            }
         }
-        if let Some(EntityType::Table(table)) = doc.get_entity_mut(table_handle) {
+        if let Some(EntityType::Table(table)) = doc.get_entity_mut(handle) {
             super::section_writer::project_modern_table_cells(table);
         }
     }

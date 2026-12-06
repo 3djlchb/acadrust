@@ -199,6 +199,9 @@ pub struct AttributeDefinition {
     pub alignment_point: Vector3,
     /// Text height
     pub height: f64,
+    /// Signed extrusion thickness in drawing units.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub thickness: f64,
     /// Rotation angle in radians
     pub rotation: f64,
     /// Relative X scale factor (width factor)
@@ -230,6 +233,10 @@ pub struct AttributeDefinition {
     /// The plain attribute text only carries the first line. Keeping the
     /// embedded object preserves its layout, style, background and full value.
     pub embedded_mtext: Option<Box<crate::entities::MText>>,
+    /// For a multiline attribute (R2018+): the single-line value as stored in the DWG, before the
+    /// embedded MTEXT contents replaced it in `value`. `None` otherwise.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub single_line_value: Option<String>,
     /// Lock position in block
     pub lock_position: bool,
 }
@@ -245,6 +252,7 @@ impl AttributeDefinition {
             insertion_point: Vector3::ZERO,
             alignment_point: Vector3::ZERO,
             height: 2.5,
+            thickness: 0.0,
             rotation: 0.0,
             width_factor: 1.0,
             oblique_angle: 0.0,
@@ -259,6 +267,7 @@ impl AttributeDefinition {
             is_multiline: false,
             line_count: 1,
             embedded_mtext: None,
+            single_line_value: None,
             lock_position: false,
         }
     }
@@ -433,6 +442,12 @@ impl Entity for AttributeDefinition {
 
     fn common_mut(&mut self) -> &mut super::EntityCommon {
         &mut self.common
+    }
+
+    /// Hidden by the entity flag (group 60) or by the attribute's own
+    /// invisible flag (group 70, bit 1).
+    fn is_invisible(&self) -> bool {
+        self.common.invisible || self.flags.invisible
     }
 
     fn bounding_box(&self) -> BoundingBox3D {

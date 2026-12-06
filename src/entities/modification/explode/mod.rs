@@ -191,7 +191,12 @@ fn dimension_attachment(attachment: AttachmentPointType) -> AttachmentPoint {
     }
 }
 
-fn dimension_mtext(base: &DimensionBase, value: String, style: Option<&DimStyle>) -> EntityType {
+fn dimension_mtext(
+    base: &DimensionBase,
+    value: String,
+    style: Option<&DimStyle>,
+    insertion_point: Vector3,
+) -> EntityType {
     let height = style
         .map(|style| (style.dimtxt * style.dimscale).abs())
         .filter(|height| height.is_finite() && *height > 0.0)
@@ -204,7 +209,7 @@ fn dimension_mtext(base: &DimensionBase, value: String, style: Option<&DimStyle>
         // preserves the behavior when this detached entity is written to DXF.
         format!("\\A1;{value}")
     };
-    let mut text = MText::with_value(value, base.text_middle_point)
+    let mut text = MText::with_value(value, insertion_point)
         .with_height(height)
         .with_width(0.0);
     text.common = inherit_common(&base.common);
@@ -232,6 +237,8 @@ mod text;
 
 pub(crate) use dimensions::explode_dimension_with_style;
 use dimensions::*;
+pub(crate) use hatch::hatch_area;
+pub(crate) use hatch::{explode_hatch_bounded, MAX_HATCH_PATTERN_LINES};
 use leaders::*;
 use meshes::*;
 use modeler::*;
@@ -325,7 +332,16 @@ fn explode_table(table: &Table) -> Vec<EntityType> {
     } else {
         Vector3::UNIT_X
     };
-    let vertical = normal.cross(&horizontal).normalize();
+    // The insertion point is the table's top-left corner and the rows flow
+    // down, along `horizontal x normal` (-Y for an unrotated table), as in
+    // `Table::bounding_box`; a table that flows bottom to top has its
+    // insertion point at the bottom-left corner and its rows go up.
+    let vertical = if table.rows_flow_up() {
+        normal.cross(&horizontal)
+    } else {
+        horizontal.cross(&normal)
+    }
+    .normalize();
     let origin = table.insertion_point;
     let x: Vec<f64> = std::iter::once(0.0)
         .chain(table.columns.iter().scan(0.0, |sum, column| {

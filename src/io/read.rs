@@ -56,6 +56,8 @@ pub struct ReadDiagnostic {
     pub source_offset_basis: Option<String>,
     pub source_line: Option<usize>,
     pub record_handle: Option<u64>,
+    /// The record's type name: the DXF record name, or for a DWG record the
+    /// DXF name of its fixed type or class (`DWG_OBJ_<code>` when unnamed).
     pub record_type: Option<String>,
     pub message: String,
 }
@@ -106,9 +108,20 @@ pub struct ReadStats {
     pub recovery_mode: bool,
     pub stream_completed: bool,
     pub source_sections: usize,
+    /// Records the source declares (DWG: entries of the handle map).
     pub source_records: usize,
+    /// Records decoded into an entity, object or table record of their own.
     pub decoded_source_records: usize,
+    /// Records that could not be read or decoded and were dropped.
     pub skipped_source_records: usize,
+    /// DWG: records read into another record or into document state rather
+    /// than kept on their own (table control objects, polyline vertices and
+    /// SEQENDs, block attributes, records that only set document values).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub consumed_source_records: usize,
+    /// DWG: records of unused object types, ignored by design.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub ignored_source_records: usize,
     pub output_entities: usize,
     pub output_objects: usize,
     pub output_table_records: usize,
@@ -140,6 +153,8 @@ impl ReadStats {
             source_records,
             decoded_source_records,
             skipped_source_records,
+            consumed_source_records: 0,
+            ignored_source_records: 0,
             output_entities: document.entities().count(),
             output_objects: document.objects.len(),
             output_table_records: document.layers.iter().count()

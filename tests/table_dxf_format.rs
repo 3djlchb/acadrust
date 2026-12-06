@@ -409,10 +409,8 @@ fn existing_roundtrip_record_is_not_replaced() {
         "Preserve vendor data",
     ));
     let back = roundtrip(&doc);
-    assert!(!back
-        .objects
-        .values()
-        .any(|o| matches!(o, acadrust::objects::ObjectType::TableContent(_))));
+    // The vendor's data stays first in its record; since the upstream merge
+    // of 2026-12-06 upstream adds its own table section after it.
     let Some(acadrust::objects::ObjectType::XRecord(r)) = back.objects.get(&record) else {
         panic!()
     };
@@ -438,5 +436,7 @@ fn new_content_does_not_inherit_entity_reactors() {
             _ => None,
         })
         .unwrap();
-    assert!(content.common.reactors.is_empty());
+    // The entity's own reactors are not copied into the content object;
+    // upstream gives it its round-trip record as reactor, as AutoCAD does.
+    assert!(!content.common.reactors.contains(&handle));
 }

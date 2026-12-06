@@ -435,18 +435,18 @@ pub fn read_solid_history_data(
                 height: reader.read_bit_double(),
             };
             if dxf_name == "ACSH_BOX_CLASS" {
-                SolidHistoryOperation::Box(value)
+                SolidHistoryOperation::Box(Box::new(value))
             } else {
-                SolidHistoryOperation::Wedge(value)
+                SolidHistoryOperation::Wedge(Box::new(value))
             }
         }
-        "ACSH_SPHERE_CLASS" => SolidHistoryOperation::Sphere(SolidHistorySphere {
+        "ACSH_SPHERE_CLASS" => SolidHistoryOperation::Sphere(Box::new(SolidHistorySphere {
             base,
             operation_major: reader.read_bit_long(),
             operation_minor: reader.read_bit_long(),
             radius: reader.read_bit_double(),
-        }),
-        "ACSH_CYLINDER_CLASS" => SolidHistoryOperation::Cylinder(SolidHistoryCylinder {
+        })),
+        "ACSH_CYLINDER_CLASS" => SolidHistoryOperation::Cylinder(Box::new(SolidHistoryCylinder {
             base,
             operation_major: reader.read_bit_long(),
             operation_minor: reader.read_bit_long(),
@@ -454,8 +454,8 @@ pub fn read_solid_history_data(
             major_radius: reader.read_bit_double(),
             minor_radius: reader.read_bit_double(),
             x_radius: reader.read_bit_double(),
-        }),
-        "ACSH_CONE_CLASS" => SolidHistoryOperation::Cone(SolidHistoryCone {
+        })),
+        "ACSH_CONE_CLASS" => SolidHistoryOperation::Cone(Box::new(SolidHistoryCone {
             base,
             operation_major: reader.read_bit_long(),
             operation_minor: reader.read_bit_long(),
@@ -463,8 +463,8 @@ pub fn read_solid_history_data(
             base_x_radius: reader.read_bit_double(),
             base_y_radius: reader.read_bit_double(),
             top_radius: reader.read_bit_double(),
-        }),
-        "ACSH_PYRAMID_CLASS" => SolidHistoryOperation::Pyramid(SolidHistoryPyramid {
+        })),
+        "ACSH_PYRAMID_CLASS" => SolidHistoryOperation::Pyramid(Box::new(SolidHistoryPyramid {
             base,
             operation_major: reader.read_bit_long(),
             operation_minor: reader.read_bit_long(),
@@ -472,22 +472,22 @@ pub fn read_solid_history_data(
             sides: reader.read_bit_long(),
             radius: reader.read_bit_double(),
             top_radius: reader.read_bit_double(),
-        }),
-        "ACSH_TORUS_CLASS" => SolidHistoryOperation::Torus(SolidHistoryTorus {
+        })),
+        "ACSH_TORUS_CLASS" => SolidHistoryOperation::Torus(Box::new(SolidHistoryTorus {
             base,
             operation_major: reader.read_bit_long(),
             operation_minor: reader.read_bit_long(),
             major_radius: reader.read_bit_double(),
             minor_radius: reader.read_bit_double(),
-        }),
-        "ACSH_BOOLEAN_CLASS" => SolidHistoryOperation::Boolean(SolidHistoryBoolean {
+        })),
+        "ACSH_BOOLEAN_CLASS" => SolidHistoryOperation::Boolean(Box::new(SolidHistoryBoolean {
             base,
             operation_major: reader.read_bit_long(),
             operation_minor: reader.read_bit_long(),
             operation: reader.read_byte(),
             first_operand: reader.read_bit_long(),
             second_operand: reader.read_bit_long(),
-        }),
+        })),
         "ACSH_CHAMFER_CLASS" => {
             let operation_major = reader.read_bit_long();
             let operation_minor = reader.read_bit_long();
@@ -499,7 +499,7 @@ pub fn read_solid_history_data(
             for _ in 0..count {
                 edges.push(reader.read_bit_long());
             }
-            SolidHistoryOperation::Chamfer(SolidHistoryChamfer {
+            SolidHistoryOperation::Chamfer(Box::new(SolidHistoryChamfer {
                 base,
                 operation_major,
                 operation_minor,
@@ -508,7 +508,7 @@ pub fn read_solid_history_data(
                 other_distance,
                 edges,
                 base_face: reader.read_bit_long(),
-            })
+            }))
         }
         "ACSH_FILLET_CLASS" => {
             let operation_major = reader.read_bit_long();
@@ -535,7 +535,7 @@ pub fn read_solid_history_data(
             for _ in 0..end_count {
                 end_setbacks.push(reader.read_bit_double());
             }
-            SolidHistoryOperation::Fillet(SolidHistoryFillet {
+            SolidHistoryOperation::Fillet(Box::new(SolidHistoryFillet {
                 base,
                 operation_major,
                 operation_minor,
@@ -544,7 +544,7 @@ pub fn read_solid_history_data(
                 radii,
                 start_setbacks,
                 end_setbacks,
-            })
+            }))
         }
         "ACSH_BREP_CLASS" => {
             // Like the loft record, the DWG record has no operation version
@@ -564,18 +564,18 @@ pub fn read_solid_history_data(
             acis_data.acis_empty_bit = data.acis_empty_bit;
             acis_data.extra_acis_data = data.extra_acis_data.map(Box::new);
             acis_data.wireframe_isolines = data.isolines;
-            SolidHistoryOperation::Brep(SolidHistoryBrep {
+            SolidHistoryOperation::Brep(Box::new(SolidHistoryBrep {
                 base,
                 operation_major,
                 operation_minor,
                 acis_data,
-            })
+            }))
         }
         "ACSH_SWEEP_CLASS" => {
-            SolidHistoryOperation::Sweep(read_history_sweep(reader, base, version, dxf_version))
+            SolidHistoryOperation::Sweep(Box::new(read_history_sweep(reader, base, version, dxf_version)))
         }
         "ACSH_EXTRUSION_CLASS" => {
-            SolidHistoryOperation::Extrusion(read_history_sweep(reader, base, version, dxf_version))
+            SolidHistoryOperation::Extrusion(Box::new(read_history_sweep(reader, base, version, dxf_version)))
         }
         "ACSH_LOFT_CLASS" => {
             // The DWG record has no operation version of its own; DXF repeats
@@ -604,7 +604,7 @@ pub fn read_solid_history_data(
                 *flag = reader.read_bit();
             }
             let surface_option = reader.read_bit_long();
-            SolidHistoryOperation::Loft(SolidHistoryLoft {
+            SolidHistoryOperation::Loft(Box::new(SolidHistoryLoft {
                 operation_major: base.major,
                 operation_minor: base.minor,
                 base,
@@ -620,7 +620,7 @@ pub fn read_solid_history_data(
                     end_magnitude,
                     flags,
                 },
-            })
+            }))
         }
         "ACSH_REVOLVE_CLASS" => {
             let operation_major = reader.read_bit_long();
@@ -636,7 +636,7 @@ pub fn read_solid_history_data(
             let flag_290 = reader.read_bit();
             let close_to_axis = reader.read_bit();
             let sweep_entity = read_history_entity(reader, version, dxf_version);
-            SolidHistoryOperation::Revolve(SolidHistoryRevolve {
+            SolidHistoryOperation::Revolve(Box::new(SolidHistoryRevolve {
                 base,
                 operation_major,
                 operation_minor,
@@ -651,11 +651,57 @@ pub fn read_solid_history_data(
                 flag_290,
                 close_to_axis,
                 sweep_entity,
-            })
+            }))
         }
         _ => return None,
     };
     Some(DynamicBlockData::SolidHistoryNode(operation))
+}
+
+/// The type of a properties table's value that holds nothing: an empty cell,
+/// or a column without a value.
+const PROPERTIES_TABLE_NO_VALUE: i16 = -9999;
+
+/// Reads one typed value of a properties table into its DXF groups: the type
+/// (group 170), then the value in the group of that type. An empty value is
+/// the type alone. `None` for a type this reader does not know: the length of
+/// its value is unknown, so nothing after it can be read.
+fn read_properties_table_value(
+    reader: &mut DwgMergedReader,
+    fields: &mut Vec<BlockPropertiesTableField>,
+) -> Option<()> {
+    let value_type = reader.read_bit_short();
+    fields.push(BlockPropertiesTableField {
+        code: 170,
+        value: BlockPropertiesTableValue::Integer(i64::from(value_type)),
+    });
+    let (code, value) = match value_type {
+        PROPERTIES_TABLE_NO_VALUE => return Some(()),
+        40 => (
+            140,
+            BlockPropertiesTableValue::Real(reader.read_bit_double()),
+        ),
+        1 => (
+            300,
+            BlockPropertiesTableValue::Text(reader.read_variable_text()),
+        ),
+        90 => (
+            90,
+            BlockPropertiesTableValue::Integer(i64::from(reader.read_bit_long())),
+        ),
+        70 => (
+            170,
+            BlockPropertiesTableValue::Integer(i64::from(reader.read_bit_short())),
+        ),
+        91 => (
+            340,
+            BlockPropertiesTableValue::Handle(Handle::from(reader.read_handle())),
+        ),
+        290 => (290, BlockPropertiesTableValue::Boolean(reader.read_bit())),
+        _ => return None,
+    };
+    fields.push(BlockPropertiesTableField { code, value });
+    Some(())
 }
 
 pub fn read_dynamic_block_data(
@@ -682,19 +728,19 @@ pub fn read_dynamic_block_data(
                 expression: reader.read_variable_text(),
             })
         }
-        "BLOCKALIGNMENTGRIP" => DynamicBlockData::AlignmentGrip(BlockOrientedGrip {
+        "BLOCKALIGNMENTGRIP" => DynamicBlockData::AlignmentGrip(Box::new(BlockOrientedGrip {
             grip: read_grip(reader),
             orientation: reader.read_3bit_double(),
-        }),
-        "BLOCKFLIPGRIP" => DynamicBlockData::FlipGrip(BlockFlipGrip {
+        })),
+        "BLOCKFLIPGRIP" => DynamicBlockData::FlipGrip(Box::new(BlockFlipGrip {
             grip: read_grip(reader),
             combined_state: reader.read_bit_long(),
             orientation: reader.read_3bit_double(),
-        }),
-        "BLOCKLINEARGRIP" => DynamicBlockData::LinearGrip(BlockOrientedGrip {
+        })),
+        "BLOCKLINEARGRIP" => DynamicBlockData::LinearGrip(Box::new(BlockOrientedGrip {
             grip: read_grip(reader),
             orientation: reader.read_3bit_double(),
-        }),
+        })),
         "BLOCKLOOKUPGRIP" => DynamicBlockData::LookupGrip(read_grip(reader)),
         "BLOCKPOLARGRIP" => DynamicBlockData::PolarGrip(read_grip(reader)),
         "BLOCKROTATIONGRIP" => DynamicBlockData::RotationGrip(read_grip(reader)),
@@ -702,19 +748,19 @@ pub fn read_dynamic_block_data(
         "BLOCKXYGRIP" => DynamicBlockData::XYGrip(read_grip(reader)),
         "BLOCKPROPERTIESTABLEGRIP" => DynamicBlockData::PropertiesTableGrip(read_grip(reader)),
         "BLOCKALIGNMENTPARAMETER" => {
-            DynamicBlockData::AlignmentParameter(BlockAlignmentParameter {
+            DynamicBlockData::AlignmentParameter(Box::new(BlockAlignmentParameter {
                 parameter: read_two_point(reader),
                 align_perpendicular: reader.read_bit(),
-            })
+            }))
         }
         "BLOCKBASEPOINTPARAMETER" => {
-            DynamicBlockData::BasePointParameter(BlockBasePointParameter {
+            DynamicBlockData::BasePointParameter(Box::new(BlockBasePointParameter {
                 parameter: read_one_point(reader),
                 point: reader.read_3bit_double(),
                 base_point: reader.read_3bit_double(),
-            })
+            }))
         }
-        "BLOCKFLIPPARAMETER" => DynamicBlockData::FlipParameter(BlockFlipParameter {
+        "BLOCKFLIPPARAMETER" => DynamicBlockData::FlipParameter(Box::new(BlockFlipParameter {
             parameter: read_two_point(reader),
             flip_label: reader.read_variable_text(),
             flip_label_description: reader.read_variable_text(),
@@ -723,27 +769,27 @@ pub fn read_dynamic_block_data(
             definition_label_point: reader.read_3bit_double(),
             flags_96: reader.read_bit_long(),
             tooltip: reader.read_variable_text(),
-        }),
-        "BLOCKLINEARPARAMETER" => DynamicBlockData::LinearParameter(BlockLinearParameter {
+        })),
+        "BLOCKLINEARPARAMETER" => DynamicBlockData::LinearParameter(Box::new(BlockLinearParameter {
             parameter: read_two_point(reader),
             distance_name: reader.read_variable_text(),
             distance_description: reader.read_variable_text(),
             distance: reader.read_bit_double(),
             value_set: read_value_set(reader),
-        }),
-        "BLOCKLOOKUPPARAMETER" => DynamicBlockData::LookupParameter(BlockLookupParameter {
+        })),
+        "BLOCKLOOKUPPARAMETER" => DynamicBlockData::LookupParameter(Box::new(BlockLookupParameter {
             parameter: read_one_point(reader),
             index: reader.read_bit_long(),
             lookup_name: reader.read_variable_text(),
             lookup_description: reader.read_variable_text(),
-        }),
-        "BLOCKPOINTPARAMETER" => DynamicBlockData::PointParameter(BlockPointParameter {
+        })),
+        "BLOCKPOINTPARAMETER" => DynamicBlockData::PointParameter(Box::new(BlockPointParameter {
             parameter: read_one_point(reader),
             position_name: reader.read_variable_text(),
             position_description: reader.read_variable_text(),
             definition_label_point: reader.read_3bit_double(),
-        }),
-        "BLOCKPOLARPARAMETER" => DynamicBlockData::PolarParameter(BlockPolarParameter {
+        })),
+        "BLOCKPOLARPARAMETER" => DynamicBlockData::PolarParameter(Box::new(BlockPolarParameter {
             parameter: read_two_point(reader),
             distance_name: reader.read_variable_text(),
             distance_description: reader.read_variable_text(),
@@ -752,16 +798,16 @@ pub fn read_dynamic_block_data(
             offset: reader.read_bit_double(),
             distance_value_set: read_value_set(reader),
             angle_value_set: read_value_set(reader),
-        }),
-        "BLOCKROTATIONPARAMETER" => DynamicBlockData::RotationParameter(BlockRotationParameter {
+        })),
+        "BLOCKROTATIONPARAMETER" => DynamicBlockData::RotationParameter(Box::new(BlockRotationParameter {
             parameter: read_two_point(reader),
             definition_base_angle_point: reader.read_3bit_double(),
             angle_name: reader.read_variable_text(),
             angle_description: reader.read_variable_text(),
             angle: reader.read_bit_double(),
             value_set: read_value_set(reader),
-        }),
-        "BLOCKXYPARAMETER" => DynamicBlockData::XYParameter(BlockXYParameter {
+        })),
+        "BLOCKXYPARAMETER" => DynamicBlockData::XYParameter(Box::new(BlockXYParameter {
             parameter: read_two_point(reader),
             y_label: reader.read_variable_text(),
             x_label: reader.read_variable_text(),
@@ -771,14 +817,14 @@ pub fn read_dynamic_block_data(
             y_value: reader.read_bit_double(),
             x_value_set: read_value_set(reader),
             y_value_set: read_value_set(reader),
-        }),
+        })),
         "BLOCKUSERPARAMETER" => {
             let parameter = read_one_point(reader);
             let flags = reader.read_bit_short();
             let associated_variable = Handle::from(reader.read_handle());
             let expression = reader.read_variable_text();
             let value_code = reader.read_bit_short();
-            DynamicBlockData::UserParameter(BlockUserParameter {
+            DynamicBlockData::UserParameter(Box::new(BlockUserParameter {
                 parameter,
                 flags,
                 associated_variable,
@@ -786,11 +832,11 @@ pub fn read_dynamic_block_data(
                 value_code,
                 value: read_eval_value(reader, value_code),
                 value_type: reader.read_bit_short(),
-            })
+            }))
         }
         "BLOCKANGULARCONSTRAINTPARAMETERENTITY" => {
             DynamicBlockData::AngularConstraintParameterEntity(
-                BlockAngularConstraintParameterEntity {
+                Box::new(BlockAngularConstraintParameterEntity {
                     constraint: read_constraint(reader),
                     center_point: reader.read_3bit_double(),
                     label_point: reader.read_3bit_double(),
@@ -799,11 +845,11 @@ pub fn read_dynamic_block_data(
                     angle: reader.read_bit_double(),
                     orientation_on_both_grips: reader.read_bit(),
                     value_set: read_value_set(reader),
-                },
+                }),
             )
         }
         "BLOCKANGULARCONSTRAINTPARAMETER" => {
-            DynamicBlockData::AngularConstraintParameter(BlockAngularConstraintParameter {
+            DynamicBlockData::AngularConstraintParameter(Box::new(BlockAngularConstraintParameter {
                 constraint: read_constraint(reader),
                 center_point: reader.read_3bit_double(),
                 end_point: reader.read_3bit_double(),
@@ -812,37 +858,37 @@ pub fn read_dynamic_block_data(
                 angle: reader.read_bit_double(),
                 orientation_on_both_grips: reader.read_bit(),
                 value_set: read_value_set(reader),
-            })
+            }))
         }
         "BLOCKDIAMETRICCONSTRAINTPARAMETER" => {
-            DynamicBlockData::DiametricConstraintParameter(BlockDistanceConstraintParameter {
+            DynamicBlockData::DiametricConstraintParameter(Box::new(BlockDistanceConstraintParameter {
                 constraint: read_constraint(reader),
                 expression_name: reader.read_variable_text(),
                 expression_description: reader.read_variable_text(),
                 distance: reader.read_bit_double(),
                 value_set: read_value_set(reader),
-            })
+            }))
         }
         "BLOCKRADIALCONSTRAINTPARAMETER" => {
-            DynamicBlockData::RadialConstraintParameter(BlockDistanceConstraintParameter {
+            DynamicBlockData::RadialConstraintParameter(Box::new(BlockDistanceConstraintParameter {
                 constraint: read_constraint(reader),
                 expression_name: reader.read_variable_text(),
                 expression_description: reader.read_variable_text(),
                 distance: reader.read_bit_double(),
                 value_set: read_value_set(reader),
-            })
+            }))
         }
         "BLOCKALIGNEDCONSTRAINTPARAMETER" => {
-            DynamicBlockData::AlignedConstraintParameter(read_linear_constraint(reader))
+            DynamicBlockData::AlignedConstraintParameter(Box::new(read_linear_constraint(reader)))
         }
         "BLOCKLINEARCONSTRAINTPARAMETER" => {
-            DynamicBlockData::LinearConstraintParameter(read_linear_constraint(reader))
+            DynamicBlockData::LinearConstraintParameter(Box::new(read_linear_constraint(reader)))
         }
         "BLOCKHORIZONTALCONSTRAINTPARAMETER" => {
-            DynamicBlockData::HorizontalConstraintParameter(read_linear_constraint(reader))
+            DynamicBlockData::HorizontalConstraintParameter(Box::new(read_linear_constraint(reader)))
         }
         "BLOCKVERTICALCONSTRAINTPARAMETER" => {
-            DynamicBlockData::VerticalConstraintParameter(read_linear_constraint(reader))
+            DynamicBlockData::VerticalConstraintParameter(Box::new(read_linear_constraint(reader)))
         }
         "ACDBBLOCKPARAMDEPENDENCYBODY" | "BLOCKPARAMDEPENDENCYBODY" => {
             DynamicBlockData::ParameterDependencyBody(BlockParameterDependencyBody {
@@ -852,12 +898,12 @@ pub fn read_dynamic_block_data(
                 class_version: reader.read_bit_short(),
             })
         }
-        "BLOCKMOVEACTION" => DynamicBlockData::MoveAction(BlockMoveAction {
+        "BLOCKMOVEACTION" => DynamicBlockData::MoveAction(Box::new(BlockMoveAction {
             action: read_action(reader),
             connections: [read_connection(reader), read_connection(reader)],
             offsets: read_offsets(reader),
-        }),
-        "BLOCKFLIPACTION" => DynamicBlockData::FlipAction(BlockFlipAction {
+        })),
+        "BLOCKFLIPACTION" => DynamicBlockData::FlipAction(Box::new(BlockFlipAction {
             action: read_action(reader),
             connections: [
                 read_connection(reader),
@@ -865,13 +911,13 @@ pub fn read_dynamic_block_data(
                 read_connection(reader),
                 read_connection(reader),
             ],
-        }),
-        "BLOCKROTATEACTION" => DynamicBlockData::RotateAction(BlockBasePointAction {
+        })),
+        "BLOCKROTATEACTION" => DynamicBlockData::RotateAction(Box::new(BlockBasePointAction {
             action: read_action_with_base(reader),
             connections: vec![read_connection(reader)],
             dwg_tail_byte: 0,
-        }),
-        "BLOCKSCALEACTION" => DynamicBlockData::ScaleAction(BlockBasePointAction {
+        })),
+        "BLOCKSCALEACTION" => DynamicBlockData::ScaleAction(Box::new(BlockBasePointAction {
             action: read_action_with_base(reader),
             connections: vec![
                 read_connection(reader),
@@ -883,8 +929,8 @@ pub fn read_dynamic_block_data(
             } else {
                 0
             },
-        }),
-        "BLOCKARRAYACTION" => DynamicBlockData::ArrayAction(BlockArrayAction {
+        })),
+        "BLOCKARRAYACTION" => DynamicBlockData::ArrayAction(Box::new(BlockArrayAction {
             action: read_action(reader),
             connections: [
                 read_connection(reader),
@@ -894,7 +940,7 @@ pub fn read_dynamic_block_data(
             ],
             row_offset: reader.read_bit_double(),
             column_offset: reader.read_bit_double(),
-        }),
+        })),
         "BLOCKLOOKUPACTION" => {
             let action = read_action(reader);
             let row_count = reader.read_bit_long();
@@ -916,14 +962,14 @@ pub fn read_dynamic_block_data(
                     connection_name: reader.read_variable_text(),
                 });
             }
-            DynamicBlockData::LookupAction(BlockLookupAction {
+            DynamicBlockData::LookupAction(Box::new(BlockLookupAction {
                 action,
                 row_count,
                 column_count,
                 expressions,
                 columns,
                 flag_280: reader.read_bit(),
-            })
+            }))
         }
         "BLOCKSTRETCHACTION" => {
             let action = read_action(reader);
@@ -955,14 +1001,14 @@ pub fn read_dynamic_block_data(
                 }
                 codes.push(BlockStretchCode { code, indexes });
             }
-            DynamicBlockData::StretchAction(BlockStretchAction {
+            DynamicBlockData::StretchAction(Box::new(BlockStretchAction {
                 action,
                 connections,
                 points,
                 handles,
                 codes,
                 offsets: read_offsets(reader),
-            })
+            }))
         }
         "BLOCKPOLARSTRETCHACTION" => {
             let action = read_action(reader);
@@ -1004,7 +1050,7 @@ pub fn read_dynamic_block_data(
             let angle_offset = reader.read_bit_double();
             let extra_count = safe_count(reader.read_bit_long(), reader);
             let extra = (0..extra_count).map(|_| reader.read_bit_long()).collect();
-            DynamicBlockData::PolarStretchAction(BlockPolarStretchAction {
+            DynamicBlockData::PolarStretchAction(Box::new(BlockPolarStretchAction {
                 action,
                 connections,
                 points,
@@ -1014,7 +1060,7 @@ pub fn read_dynamic_block_data(
                 distance_multiplier,
                 angle_offset,
                 extra,
-            })
+            }))
         }
         // The table's ordered subclass fields are retained verbatim at the
         // DXF level; this decoder maps the fixed DWG structure back to that list.
@@ -1060,13 +1106,10 @@ pub fn read_dynamic_block_data(
                     });
                 }
                 integer!(90, reader.read_bit_long());
+                // Two typed values, each a type and the value in that type's
+                // form, as a row's cells are stored.
                 for _ in 0..2 {
-                    fields.push(BlockPropertiesTableField {
-                        code: 170,
-                        value: BlockPropertiesTableValue::Integer(i64::from(
-                            reader.read_bit_short(),
-                        )),
-                    });
+                    read_properties_table_value(reader, &mut fields)?;
                 }
                 for code in 290..=294 {
                     fields.push(BlockPropertiesTableField {
@@ -1088,29 +1131,7 @@ pub fn read_dynamic_block_data(
             for _ in 0..row_count {
                 integer!(90, reader.read_bit_long());
                 for _ in 0..column_count {
-                    let value_type = reader.read_bit_short();
-                    integer!(170, value_type);
-                    let value = match value_type {
-                        40 => BlockPropertiesTableValue::Real(reader.read_bit_double()),
-                        1 => BlockPropertiesTableValue::Text(reader.read_variable_text()),
-                        90 => BlockPropertiesTableValue::Integer(i64::from(reader.read_bit_long())),
-                        70 => {
-                            BlockPropertiesTableValue::Integer(i64::from(reader.read_bit_short()))
-                        }
-                        91 => BlockPropertiesTableValue::Handle(Handle::from(reader.read_handle())),
-                        290 => BlockPropertiesTableValue::Boolean(reader.read_bit()),
-                        _ => return None,
-                    };
-                    let code = match value_type {
-                        40 => 140,
-                        1 => 300,
-                        90 => 90,
-                        70 => 170,
-                        91 => 340,
-                        290 => 290,
-                        _ => unreachable!(),
-                    };
-                    fields.push(BlockPropertiesTableField { code, value });
+                    read_properties_table_value(reader, &mut fields)?;
                 }
             }
             integer!(93, reader.read_bit_long());
@@ -1120,7 +1141,7 @@ pub fn read_dynamic_block_data(
                     value: BlockPropertiesTableValue::Boolean(reader.read_bit()),
                 });
             }
-            DynamicBlockData::PropertiesTable(BlockPropertiesTable { parameter, fields })
+            DynamicBlockData::PropertiesTable(Box::new(BlockPropertiesTable { parameter, fields }))
         }
         "EVALUATION_GRAPH" | "ACAD_EVALUATION_GRAPH" => {
             let first_node_id = reader.read_bit_long();

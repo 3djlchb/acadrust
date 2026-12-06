@@ -65,7 +65,7 @@ fn source() -> (CadDocument, Handle, Handle) {
         row.style = Some(style);
     }
     doc.objects
-        .insert(content_handle, ObjectType::TableContent(content));
+        .insert(content_handle, ObjectType::TableContent(Box::new(content)));
     doc.objects
         .insert(record_handle, ObjectType::XRecord(record));
     let Some(ObjectType::Dictionary(entries)) = doc.objects.get_mut(&dictionary) else {
@@ -211,7 +211,7 @@ fn right_edge_has_file_grid_index_32_not_inside_horizontal_index_2() {
     let mut content = table(&back, handle).clone();
     content.common.handle = back.allocate_handle();
     back.objects
-        .insert(content.common.handle, ObjectType::TableContent(content));
+        .insert(content.common.handle, ObjectType::TableContent(Box::new(content)));
     let mut bytes = Vec::new();
     acadrust::DxfWriter::new(&back)
         .write_to_writer(&mut bytes)

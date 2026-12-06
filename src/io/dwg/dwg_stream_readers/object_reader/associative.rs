@@ -1,4 +1,3 @@
-use crate::entities::solid3d::AcisVersion;
 use crate::io::dwg::dwg_stream_readers::merged_reader::DwgMergedReader;
 use crate::io::dwg::dwg_version::DwgVersion;
 use crate::objects::*;
@@ -15,12 +14,19 @@ fn read_edge_curve(
     let point = |reader: &mut DwgMergedReader| AssocCurveValue::Point(reader.read_3bit_double());
     let real = |reader: &mut DwgMergedReader| AssocCurveValue::Real(reader.read_bit_double());
     match curve_type {
-        // Arc and ellipse: three vectors, then four or five reals.
+        // Arc and ellipse: three vectors (centre, normal, reference axis),
+        // then the reals. An arc stores radius, start and end angle; from
+        // AC1027 on it stores a fourth real after them. An ellipse stores
+        // five reals.
         11 | 17 => {
             for _ in 0..3 {
                 out.push(point(reader));
             }
-            let scalar_count = if curve_type == 11 { 4 } else { 5 };
+            let scalar_count = match curve_type {
+                11 if reader.dxf_version() >= DxfVersion::AC1027 => 4,
+                11 => 3,
+                _ => 5,
+            };
             for _ in 0..scalar_count {
                 out.push(real(reader));
             }
@@ -366,7 +372,9 @@ fn read_surface_action(
     } else {
         AssocSurfaceBody::default()
     };
-    let path_status = if has_surface_tail {
+    // The offset action body derives from the surface action body itself,
+    // not from the path-based one, so it has no path status.
+    let path_status = if has_surface_tail && kind != AssocSurfaceActionKind::Offset {
         reader.read_bit_long()
     } else {
         0
@@ -419,15 +427,20 @@ fn read_annotation_base(
     version: DwgVersion,
     dxf_version: DxfVersion,
 ) -> AssocAnnotationBase {
-    if version.r2010_plus() {
+    // The action body version comes first in both layouts. Before R2013 the
+    // parameter-based body follows it (the 2010 format included), from R2013
+    // the annotation's version and dependency.
+    let action_body = read_action_body(reader);
+    if version.r2013_plus(dxf_version) {
         AssocAnnotationBase {
+            action_body,
             version: reader.read_bit_short(),
             dependency: handle(reader),
             ..AssocAnnotationBase::default()
         }
     } else {
         AssocAnnotationBase {
-            action_body: read_action_body(reader),
+            action_body,
             parameter_body: read_parameter_body(reader, version, dxf_version),
             ..AssocAnnotationBase::default()
         }
@@ -605,7 +618,7 @@ fn read_array_item(reader: &mut DwgMergedReader) -> AssocArrayItem {
         x_direction,
         transform,
         relative_transform,
-        first_handle: Some(handle(reader)),
+        first_handle: (flags & 0x08 != 0).then(|| handle(reader)),
         second_handle: (flags & 0x10 != 0).then(|| handle(reader)),
     }
 }
@@ -700,22 +713,29 @@ fn read_dimension_association(reader: &mut DwgMergedReader) -> AssocDimensionAss
                 intersection_subent_type,
                 intersection_gs_marker,
                 intersection_xref_paths,
-            ) = if osnap_type == 6 || osnap_type == 11 {
+            ) = if AssocDimensionReference::stores_intersection(osnap_type) {
                 let count = reader.read_bit_long();
                 let intersection_objects = read_handles(reader, count);
-                let intersection_subent_type = reader.read_bit_long();
-                let intersection_gs_marker = reader.read_bit_long();
-                let count = safe_count(reader.read_bit_long(), reader);
-                let mut paths = Vec::with_capacity(count as usize);
-                for _ in 0..count {
-                    paths.push(reader.read_variable_text());
+                if AssocDimensionReference::stores_intersection_subentity(
+                    osnap_type,
+                    intersection_objects.len(),
+                ) {
+                    let intersection_subent_type = reader.read_bit_long();
+                    let intersection_gs_marker = reader.read_bit_long();
+                    let count = safe_count(reader.read_bit_long(), reader);
+                    let mut paths = Vec::with_capacity(count as usize);
+                    for _ in 0..count {
+                        paths.push(reader.read_variable_text());
+                    }
+                    (
+                        intersection_objects,
+                        intersection_subent_type,
+                        intersection_gs_marker,
+                        paths,
+                    )
+                } else {
+                    (intersection_objects, 0, 0, Vec::new())
                 }
-                (
-                    intersection_objects,
-                    intersection_subent_type,
-                    intersection_gs_marker,
-                    paths,
-                )
             } else {
                 (Vec::new(), 0, 0, Vec::new())
             };
@@ -1097,20 +1117,20 @@ pub fn read_associative_data(
     let name = associative_canonical_name(dxf_name);
     let value = match name.as_str() {
         "ASSOCDEPENDENCY" => AssociativeData::Dependency(read_dependency(reader)),
-        "ASSOCVALUEDEPENDENCY" => AssociativeData::ValueDependency(AssocValueDependency {
+        "ASSOCVALUEDEPENDENCY" => AssociativeData::ValueDependency(Box::new(AssocValueDependency {
             dependency: read_dependency(reader),
             class_version: reader.read_bit_long(),
             name: reader.read_variable_text(),
             value: read_eval_variant(reader),
-        }),
+        })),
         "ASSOCGEOMDEPENDENCY" => {
             let dependency = read_dependency(reader);
-            AssociativeData::GeomDependency(AssocGeomDependency {
+            AssociativeData::GeomDependency(Box::new(AssocGeomDependency {
                 dependency,
                 class_version: reader.read_bit_short(),
                 enabled: reader.read_bit(),
                 persistent_subent: read_persistent_subent(reader, version, dxf_version),
-            })
+            }))
         }
         "ASSOCACTION" => AssociativeData::Action(read_action(reader)),
         "ASSOCNETWORK" => {
@@ -1127,62 +1147,62 @@ pub fn read_associative_data(
             }
             let count = reader.read_bit_long();
             let owned_actions = read_handles(reader, count);
-            AssociativeData::Network(AssocNetwork {
+            AssociativeData::Network(Box::new(AssocNetwork {
                 action,
                 network_version,
                 network_action_index,
                 actions,
                 owned_actions,
-            })
+            }))
         }
         name if surface_kind(name).is_some() => AssociativeData::SurfaceActionBody(
-            read_surface_action(reader, version, dxf_version, surface_kind(name).unwrap()),
+            Box::new(read_surface_action(reader, version, dxf_version, surface_kind(name).unwrap())),
         ),
         "ASSOCRESTOREENTITYSTATEACTIONBODY" => {
-            AssociativeData::AnnotationActionBody(read_annotation_action(
+            AssociativeData::AnnotationActionBody(Box::new(read_annotation_action(
                 reader,
                 version,
                 dxf_version,
                 AssocAnnotationKind::RestoreEntityState,
-            ))
+            )))
         }
-        "ASSOCMLEADERACTIONBODY" => AssociativeData::AnnotationActionBody(read_annotation_action(
+        "ASSOCMLEADERACTIONBODY" => AssociativeData::AnnotationActionBody(Box::new(read_annotation_action(
             reader,
             version,
             dxf_version,
             AssocAnnotationKind::MLeader,
-        )),
+        ))),
         "ASSOCALIGNEDDIMACTIONBODY" => {
-            AssociativeData::AnnotationActionBody(read_annotation_action(
+            AssociativeData::AnnotationActionBody(Box::new(read_annotation_action(
                 reader,
                 version,
                 dxf_version,
                 AssocAnnotationKind::AlignedDimension,
-            ))
+            )))
         }
         "ASSOC3POINTANGULARDIMACTIONBODY" => {
-            AssociativeData::AnnotationActionBody(read_annotation_action(
+            AssociativeData::AnnotationActionBody(Box::new(read_annotation_action(
                 reader,
                 version,
                 dxf_version,
                 AssocAnnotationKind::ThreePointAngularDimension,
-            ))
+            )))
         }
         "ASSOCORDINATEDIMACTIONBODY" => {
-            AssociativeData::AnnotationActionBody(read_annotation_action(
+            AssociativeData::AnnotationActionBody(Box::new(read_annotation_action(
                 reader,
                 version,
                 dxf_version,
                 AssocAnnotationKind::OrdinateDimension,
-            ))
+            )))
         }
         "ASSOCROTATEDDIMACTIONBODY" => {
-            AssociativeData::AnnotationActionBody(read_annotation_action(
+            AssociativeData::AnnotationActionBody(Box::new(read_annotation_action(
                 reader,
                 version,
                 dxf_version,
                 AssocAnnotationKind::RotatedDimension,
-            ))
+            )))
         }
         "ASSOCPERSSUBENTMANAGER" => {
             let class_version = reader.read_bit_long();
@@ -1208,7 +1228,8 @@ pub fn read_associative_data(
             let single_dependency = read_single_dependency(reader, version, dxf_version);
             let parameter = handle(reader);
             let has_action = reader.read_bit();
-            let action_type = reader.read_bit_long();
+            // A detached edge stores no cached curve after the flag.
+            let action_type = if has_action { reader.read_bit_long() } else { 0 };
             let subcurve_kind = match action_type {
                 11 => AssocSubcurveKind::Arc,
                 17 => AssocSubcurveKind::Ellipse,
@@ -1219,7 +1240,9 @@ pub fn read_associative_data(
                 _ => AssocSubcurveKind::None,
             };
             let mut curve = Vec::new();
-            read_edge_curve(reader, action_type, &mut curve, 0);
+            if has_action {
+                read_edge_curve(reader, action_type, &mut curve, 0);
+            }
             AssociativeData::EdgeActionParam(AssocEdgeActionParam {
                 single_dependency,
                 parameter,
@@ -1358,7 +1381,7 @@ pub fn read_associative_data(
                     }
                 }
             }
-            AssociativeData::ConstraintGroup(Assoc2dConstraintGroup {
+            AssociativeData::ConstraintGroup(Box::new(Assoc2dConstraintGroup {
                 action,
                 version: if legacy { 2 } else { group_version },
                 flag,
@@ -1367,7 +1390,7 @@ pub fn read_associative_data(
                 actions,
                 next_node_id,
                 nodes,
-            })
+            }))
         }
         "ASSOCVARIABLE" => {
             let action = read_action(reader);
@@ -1397,7 +1420,7 @@ pub fn read_associative_data(
                     flags: reader.read_bit_long(),
                 });
             }
-            AssociativeData::Variable(AssocVariable {
+            AssociativeData::Variable(Box::new(AssocVariable {
                 action,
                 class_version,
                 name,
@@ -1409,7 +1432,7 @@ pub fn read_associative_data(
                 cached_value,
                 flag,
                 dependencies,
-            })
+            }))
         }
         "ASSOCACTIONPARAM" => {
             AssociativeData::ActionParam(read_action_param(reader, version, dxf_version))
@@ -1461,37 +1484,17 @@ pub fn read_associative_data(
         }
         "ASSOCASMBODYACTIONPARAM" => {
             let single_dependency = read_single_dependency(reader, version, dxf_version);
-            let data = super::entities::read_acis_entity(reader, version, dxf_version, false);
-            let history = if data.version > 1 {
-                handle(reader)
-            } else {
-                Handle::NULL
-            };
-            let mut acis_data = crate::entities::AcisData::new();
-            acis_data.version = if data.is_binary {
-                AcisVersion::Version2
-            } else {
-                AcisVersion::Version1
-            };
-            acis_data.sat_data = data.sat_data;
-            acis_data.sab_data = data.sab_data;
-            acis_data.is_binary = data.is_binary;
-            acis_data.revision = data.revision;
-            acis_data.materials = data.materials;
-            acis_data.wireframe_data_present = data.wireframe_data_present;
-            acis_data.wireframe_point_present = data.wireframe_point_present;
-            acis_data.wireframe_isoline_present = data.wireframe_isoline_present;
-            acis_data.acis_empty_bit = data.acis_empty_bit;
-            acis_data.extra_acis_data = data.extra_acis_data.map(Box::new);
-            acis_data.wireframe_isolines = data.isolines;
-            AssociativeData::AsmBodyActionParam(AssocAsmBodyActionParam {
+            // B (DXF 290): whether the parameter keeps a body of its own. A
+            // parameter whose body comes from its dependency ends here. A
+            // stored body has not been seen in a saved file, so its layout is
+            // not decoded and the record is kept as read.
+            if reader.read_bit() {
+                return None;
+            }
+            AssociativeData::AsmBodyActionParam(Box::new(AssocAsmBodyActionParam {
                 single_dependency,
-                acis_data,
-                point_of_reference: data.point,
-                wires: data.wires,
-                silhouettes: data.silhouettes,
-                history,
-            })
+                ..AssocAsmBodyActionParam::default()
+            }))
         }
         "ASSOCARRAYMODIFYPARAMETERS"
         | "ASSOCARRAYPATHPARAMETERS"
@@ -1500,7 +1503,7 @@ pub fn read_associative_data(
             AssociativeData::ArrayParameters(read_array_parameters(reader))
         }
         "ASSOCARRAYACTIONBODY" => {
-            AssociativeData::ArrayActionBody(read_array_action_body(reader, version, dxf_version))
+            AssociativeData::ArrayActionBody(Box::new(read_array_action_body(reader, version, dxf_version)))
         }
         "ASSOCARRAYMODIFYACTIONBODY" => {
             let body = read_array_action_body(reader, version, dxf_version);
@@ -1514,11 +1517,11 @@ pub fn read_associative_data(
                     reader.read_bit_long(),
                 ]);
             }
-            AssociativeData::ArrayModifyActionBody(AssocArrayModifyActionBody {
+            AssociativeData::ArrayModifyActionBody(Box::new(AssocArrayModifyActionBody {
                 body,
                 status,
                 item_locations,
-            })
+            }))
         }
         "DIMASSOC" => AssociativeData::DimensionAssociation(read_dimension_association(reader)),
         "PERSUBENTMGR" => {
@@ -1567,11 +1570,11 @@ pub fn read_associative_data(
                     parameter: handle(reader),
                 });
             }
-            AssociativeData::ViewRepHatchManager(AssocViewRepHatchManager {
+            AssociativeData::ViewRepHatchManager(Box::new(AssocViewRepHatchManager {
                 compound,
                 class_version,
                 items,
-            })
+            }))
         }
         "ASSOCVIEWREPHATCHACTIONPARAM" => {
             AssociativeData::ViewRepHatchActionParam(AssocViewRepHatchActionParam {
@@ -1598,13 +1601,94 @@ pub fn read_associative_data(
 
 #[cfg(test)]
 mod tests {
-    use super::read_surface_action;
+    use super::{read_associative_data, read_surface_action};
     use crate::io::dwg::dwg_reference_type::DwgReferenceType::HardPointer;
     use crate::io::dwg::dwg_stream_readers::merged_reader::DwgMergedReader;
     use crate::io::dwg::dwg_stream_writers::merged_writer::DwgMergedWriter;
     use crate::io::dwg::dwg_version::DwgVersion;
-    use crate::objects::AssocSurfaceActionKind;
+    use crate::objects::{AssocSurfaceActionKind, AssociativeData};
     use crate::types::DxfVersion;
+
+    /// The surface-body fields every surface action stores after the action
+    /// (and, before R2013, the parameter) body.
+    fn write_surface_body(writer: &mut DwgMergedWriter, marker: i32) {
+        writer.write_bit_long(0); // surface body version
+        writer.write_handle(HardPointer, 0x2D6); // the surface
+        writer.write_bit(false); // semi-associative
+        writer.write_bit_long(marker);
+        writer.write_bit(false); // semi-associative override
+        writer.write_bit_short(0); // grip status
+    }
+
+    /// The offset action body derives from the surface action body, not
+    /// from the path-based one: after the surface body come its class
+    /// version and its flag, with no path status (an AC1018 save of an
+    /// associative offset surface).
+    #[test]
+    fn offset_surface_action_has_no_path_status() {
+        let dwg = DwgVersion::AC18;
+        let dxf = DxfVersion::AC1018;
+        let mut writer = DwgMergedWriter::new(dwg, dxf);
+        writer.write_bit_long(1); // action body version
+        writer.write_bit_long(0); // parameter version
+        writer.write_bit_long(0); // minor
+        writer.write_bit_long(0); // no dependencies
+        writer.write_bit_long(0); // marker
+        writer.write_bit_long(0); // no values
+        writer.write_bit_long(0); // empty-value marker
+        writer.write_handle(HardPointer, 0);
+        write_surface_body(&mut writer, 7);
+        writer.write_bit_long(0); // offset class version
+        writer.write_bit(true); // offset flag
+        let mut reader = DwgMergedReader::new(writer.merge(), dxf, writer.handle_start_bits());
+        let action = read_surface_action(&mut reader, dwg, dxf, AssocSurfaceActionKind::Offset);
+        reader.check_error().expect("offset action");
+        assert_eq!(action.action_body.version, 1);
+        assert_eq!(action.surface_body.dependency.value(), 0x2D6);
+        assert_eq!(action.surface_body.marker, 7);
+        assert_eq!(action.path_status, 0);
+        assert_eq!(action.class_version, 0);
+        assert!(action.flags[0]);
+        // Only the byte padding is left.
+        assert!(reader.main_remaining_bits() < 8);
+    }
+
+    fn asm_body_param(has_body: bool) -> Option<AssociativeData> {
+        let dwg = DwgVersion::AC18;
+        let dxf = DxfVersion::AC1018;
+        let mut writer = DwgMergedWriter::new(dwg, dxf);
+        writer.write_bit_short(0); // action parameter
+        writer.write_variable_text("OffsetBody");
+        writer.write_bit_long(0); // dependency class version
+        writer.write_handle(HardPointer, 0x2D8);
+        writer.write_bit_long(0); // class version
+        writer.write_bit(has_body);
+        let mut reader = DwgMergedReader::new(writer.merge(), dxf, writer.handle_start_bits());
+        let data = read_associative_data(&mut reader, "ACDBASSOCASMBODYACTIONPARAM", dwg, dxf);
+        if data.is_some() {
+            reader.check_error().expect("asm body parameter");
+            // Only the byte padding is left.
+            assert!(reader.main_remaining_bits() < 8);
+        }
+        data
+    }
+
+    /// The parameter's class version is followed by one bit (DXF 290) that
+    /// says whether it keeps a body of its own; without one the record ends
+    /// there. A kept body has not been seen in a saved file and is not read.
+    #[test]
+    fn asm_body_parameter_reads_its_body_flag() {
+        match asm_body_param(false) {
+            Some(AssociativeData::AsmBodyActionParam(value)) => {
+                assert_eq!(value.single_dependency.action_param.name, "OffsetBody");
+                assert_eq!(value.single_dependency.dependency.value(), 0x2D8);
+                assert!(value.acis_data.sab_data.is_empty());
+                assert!(value.acis_data.sat_data.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(asm_body_param(true).is_none());
+    }
 
     #[test]
     fn r2004_plane_surface_action_ends_after_the_parameter_body() {

@@ -9,15 +9,25 @@
 //!
 //! The calling guide is
 //! [src/classes/arch/API.md](https://github.com/hakanaktt/acadrust/blob/main/src/classes/arch/API.md).
+//!
+//! Multi-view blocks: [`mvblock::add_mv_block_def`] writes a multi-view block
+//! definition (one record per name in the drawing's `AEC_MVBLOCK_DEFS`
+//! dictionary, each view a display representation plus a native block
+//! record), and [`mvblock::add_mv_block_ref`] places one in model space.
+//! Both rebuild the records the application stored — the class bodies are
+//! recorded runs carried verbatim, so a drawing rebuilt from its own records
+//! keeps them bit for bit; a form the typed fields cannot hold is refused.
 
 mod continuous;
 mod create;
-mod decode;
+pub(crate) mod decode;
+mod display;
 mod entity;
 mod fields;
 mod geometry;
 mod host;
 mod metrics;
+pub mod mvblock;
 mod object;
 mod setters;
 
@@ -25,7 +35,12 @@ pub use continuous::{
     continuous_wall_outline, continuous_walls, set_continuous_wall, ContinuousWall,
 };
 pub use create::{door, wall, window};
-pub use decode::{AecPlacement, DecodedAec};
+pub use decode::{AecLocalBox, AecPlacement, DecodedAec};
+pub use display::{
+    curtain_wall_geometry, grid_geometry, member_geometry, opening_geometry, railing_geometry,
+    stair_geometry, CurtainWallGeometry, GridGeometry, MemberGeometry, OpeningGeometry,
+    RailingGeometry, StairGeometry,
+};
 pub use entity::{
     centered_wall_profile, reshape_rectangle, set_profile_bounds, set_wall, ArchEditError,
     ArchEntityData, ArchKind, StraightWallGeometry,
@@ -37,6 +52,10 @@ pub(crate) use host::{is_architecture_entity, objects_owned_by};
 pub use metrics::{
     door_size, member_size, opening_size, stair_size, window_size, MemberSize, OpeningSize,
     StairSize,
+};
+pub use mvblock::{
+    add_mv_block_def, add_mv_block_ref, ClassBody, MvBlockDef, MvBlockRef, MvBlockView,
+    MV_BLOCK_DEF_SCHEMA, MV_BLOCK_REF_SCHEMA,
 };
 pub use object::ArchObject;
 pub use setters::{

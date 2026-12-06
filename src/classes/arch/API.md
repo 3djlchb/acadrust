@@ -57,7 +57,7 @@ class. They do not need a wall, door, or window schema. Both return a
 | Field | Entities | Dictionary objects |
 |---|---|---|
 | `dxf_name`, `cpp_class_name`, `kind` | Class identity. Unknown names use `ArchKind::Other`. | Same. |
-| `schema` | The `i16` in the shared tag `80, 1, 1, schema`. | Same tag. |
+| `schema` | The `i16` in the shared tag `marker, 1, 1, schema`. The marker is 50, 60, 70 or 80, set by the Arch release that wrote the record (AC1024 drawings hold both 60 and 80); the later markers repeat it, except 51 after a 50. | Same tag. |
 | `strings` | Every string in the class text stream, in write order. | Same. |
 | `handles` | Class-body handles after the common DWG header. | Same. |
 | `placement` | Origin and three axes when the entity tag continues into a frame. | Always absent. |
@@ -65,10 +65,10 @@ class. They do not need a wall, door, or window schema. Both return a
 
 `schema` is `None` when the record does not open with that tag. The strings,
 handles, and profiles are still returned. `placement` is set for entities that
-continue with the straight-entity frame, including walls, doors, windows,
-stairs, spaces, and slabs in the sample drawings. Some entities, including
-walls in `INTERIOR_OBJECTS.dwg`, stop after the schema tag; their class body
-is not a straight frame, so `placement` stays empty. A rigid placement has
+continue with the frame, in AC1021, AC1024, AC1027 and AC1032. When the tag's
+flag byte is 0, a local box (corner and three edge vectors, the object's
+extent in its own coordinates) comes before the frame and is returned as
+`placement.local_box`. A rigid placement has
 orthonormal axes. Other frames are still reported, with `rigid` set to `false`.
 
 The bytes after the tag are class-specific. Use the typed readers below for
@@ -137,6 +137,28 @@ chain transactionally.
 `decode_fields` refreshes the named fields after setting a raw native body. The
 named fields come from supported native layouts; they are not arbitrary byte
 matches or a complete schema for an unknown class.
+
+## Display geometry
+
+AEC proxy graphics usually store only a bounding box, so the renderer uses
+measured display geometry when the class layout is understood:
+
+| Reader | Class | Result |
+|---|---|---|
+| `opening_geometry` | door, window, opening | Jamb origin, wall directions, width, height, depth |
+| `stair_geometry` | stair | Origin, run direction, run, width, height |
+| `railing_geometry` | railing | Origin, run, railing height, post spacing |
+| `curtain_wall_geometry` | curtain wall | Origin, length, height, thickness |
+| `grid_geometry` | column and ceiling grid | Origin, extents, spacing |
+| `member_geometry` | structural member | Origin, axis, cross-section axes and sizes |
+
+Each reader returns `None` when the native record is not one of the measured
+AC1032 layouts. The renderer then falls back to the cached proxy profiles.
+Multi-view and mask block references are resolved through their
+`AEC_MVBLOCK_DEF` / `AEC_MASKBLOCK*` objects to the referenced block records;
+the plan representation is drawn in place of the reference bounding box.
+`render` is an optional feature, so these readers are also useful to callers
+that provide their own display pipeline.
 
 ## Hosted Entities
 

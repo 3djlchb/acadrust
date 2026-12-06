@@ -12,6 +12,26 @@ use crate::io::dwg::dwg_version::DwgVersion;
 use crate::types::{Color, DxfVersion, Transparency, Vector2, Vector3};
 use std::sync::Arc;
 
+/// R2004+ ENC colour word of a DBCOLOR reference (0x4000): a colour name
+/// follows the word as text, like the name the CMC colour byte flags with
+/// `& 1` (ODA §2.11 documents that flag for CMC only). See [`en_color_names`].
+pub(crate) const EN_COLOR_NAME: u16 = 0x0100;
+/// R2004+ ENC colour word of a DBCOLOR reference: a book name follows the word
+/// (after the colour name, if any), like the CMC colour byte's `& 2`.
+pub(crate) const EN_BOOK_NAME: u16 = 0x0200;
+
+/// The names an R2004+ ENC colour word says follow it: [`EN_COLOR_NAME`] and
+/// [`EN_BOOK_NAME`] of a DBCOLOR reference (0x4000). The two bits also lie in
+/// the colour index field, so a word whose low 13 bits are a colour index
+/// (0 to 257; ByLayer is 0x0100 and None 0x0101) says none follow.
+pub(crate) fn en_color_names(word: u16) -> u16 {
+    if word & 0x4000 == 0 || word & 0x1FFF <= 257 {
+        0
+    } else {
+        word & (EN_COLOR_NAME | EN_BOOK_NAME)
+    }
+}
+
 /// Bit-level reader for the DWG binary format.
 ///
 /// Reads bits from a byte buffer using MSB-first packing within each byte.
@@ -174,22 +194,19 @@ impl DwgBitReader {
         self.end_bit.saturating_sub(self.position_in_bits()).max(0)
     }
 
-    /// Whether `bits` more bits can be read. The check every read makes, so
-    /// its common case is kept small enough to inline; a short or broken
-    /// stream takes the cold path, which records why.
-    #[inline]
+    #[inline(always)]
     fn require_bits(&self, bits: usize) -> bool {
-        let position = self.position_in_bits();
-        let remaining = self.end_bit.saturating_sub(position);
-        if position >= 0 && remaining >= 0 && bits as u64 <= remaining as u64 && !self.has_error() {
+        let pos = self.position_in_bits();
+        let left = self.end_bit.saturating_sub(pos);
+        if pos >= 0 && left >= 0 && (bits as u64) <= left as u64 && !self.has_error() {
             return true;
         }
-        self.require_bits_cold(bits)
+        self.require_bits_slow(bits)
     }
 
     #[cold]
     #[inline(never)]
-    fn require_bits_cold(&self, bits: usize) -> bool {
+    fn require_bits_slow(&self, bits: usize) -> bool {
         if self.has_error() {
             return false;
         }
@@ -826,7 +843,9 @@ impl DwgBitReader {
             self.invalidate("DWG handle exceeds 64 bits");
             return 0;
         }
-        let raw = self.read_bytes(length);
+        let mut buf = [0u8; 8];
+        let raw = &mut buf[..length];
+        self.apply_shift_to_arr(raw);
         // Convert from big-endian to u64
         let mut arr = [0u8; 8];
         for (i, byte) in raw.iter().enumerate() {
@@ -919,20 +938,31 @@ impl DwgBitReader {
                 decode_mif(String::from_utf16_lossy(&utf16).replace('\0', ""))
             }
         } else {
-            // Pre-R2007: BS length + encoded bytes
-            let length = self.read_bit_short();
-            if length <= 0 {
-                return String::new();
-            }
-            let bytes = self.read_bytes(length as usize);
-            let (decoded, _, _) = self.encoding.decode(&bytes);
-            // Legacy strings may embed CIF \U+XXXX escapes for characters
-            // outside the code page — decode them into Unicode chars.
-            crate::io::dxf::code_page::decode_legacy_escapes_in(
-                &decoded.replace('\0', ""),
-                self.encoding,
-            )
+            self.read_legacy_text()
         }
+    }
+
+    /// Read 8-bit text (T): BS length + bytes in the drawing's code page, the
+    /// form of variable text before R2007.
+    pub(crate) fn read_legacy_text(&mut self) -> String {
+        let length = self.read_bit_short();
+        if length <= 0 {
+            return String::new();
+        }
+        let bytes = self.read_bytes(length as usize);
+        let (decoded, _, _) = self.encoding.decode(&bytes);
+        // Legacy strings may embed CIF \U+XXXX escapes for characters
+        // outside the code page — decode them into Unicode chars.
+        crate::io::dxf::code_page::decode_legacy_escapes_in(
+            &decoded.replace('\0', ""),
+            self.encoding,
+        )
+    }
+
+    /// Whether this reader has a separate R2007+ string stream to read text
+    /// from.
+    pub(crate) fn has_text_stream(&self) -> bool {
+        self.text_stream_pos >= 0
     }
 
     /// Read variable text without poisoning the stream when an optional value
@@ -1043,10 +1073,22 @@ impl DwgBitReader {
     /// specification: the packed color is BL, and a DBCOLOR reference suppresses
     /// that BL. Transparency follows the packed color when both are present.
     /// The caller reads the optional DBCOLOR handle from the handle stream.
+    ///
+    /// This reader does not read the colour-book names a DBCOLOR reference
+    /// can flag ([`en_color_names`]): they are text, which R2007+ records keep
+    /// in a separate stream. `DwgMergedReader::read_en_color` reads them.
     pub fn read_en_color(&mut self) -> (Color, Transparency, bool) {
+        let (word, color, has_book) = self.read_en_color_value();
+        (color, self.read_en_transparency(word), has_book)
+    }
+
+    /// The colour part of an ENC record: the R2004+ colour word (0 before
+    /// R2004), the colour, and whether it refers to a DBCOLOR. The name flags
+    /// a word carries ([`en_color_names`]) are not part of its colour index.
+    pub(crate) fn read_en_color_value(&mut self) -> (u16, Color, bool) {
         let word = self.read_bit_short();
         if self.dxf_version < DxfVersion::AC1018 {
-            return (Color::from_index(word), Transparency::BY_LAYER, false);
+            return (0, Color::from_index(word), false);
         }
 
         let word = word as u16;
@@ -1061,15 +1103,22 @@ impl DwgBitReader {
                 0xC8 => Color::None,
                 _ => Color::from_true_color_value(packed as i32),
             }
+        } else if has_book {
+            Color::from_index((word & 0x1FFF & !en_color_names(word)) as i16)
         } else {
             Color::from_index((word & 0x1FFF) as i16)
         };
-        let transparency = if word & 0x2000 != 0 {
+        (word, color, has_book)
+    }
+
+    /// The transparency of an ENC record, present when its colour word has
+    /// 0x2000; it follows the colour.
+    pub(crate) fn read_en_transparency(&mut self, word: u16) -> Transparency {
+        if word & 0x2000 != 0 {
             Transparency::from_alpha_value(self.read_bit_long() as u32)
         } else {
             Transparency::BY_LAYER
-        };
-        (color, transparency, has_book)
+        }
     }
 
     /// Read a color by index (BS → Color).
@@ -1516,6 +1565,78 @@ mod tests {
         assert!((v1 - 3.14).abs() < 1e-10, "v1 = {}", v1);
         let v2 = r.read_bit_double_with_default(reference);
         assert!((v2 - 100.5).abs() < 1e-10, "v2 = {}", v2);
+    }
+
+    /// A reader over `bytes`, positioned `shift` bits into the data.
+    fn reader_at_shift(bytes: &[u8], shift: u32) -> DwgBitReader {
+        let mut data = vec![0u8; bytes.len() + 1];
+        for (i, byte) in bytes.iter().enumerate() {
+            data[i] |= byte >> shift;
+            if shift > 0 {
+                data[i + 1] = byte << (8 - shift);
+            }
+        }
+        let mut reader = DwgBitReader::new(data, DwgVersion::AC18, DxfVersion::AC1018);
+        for _ in 0..shift {
+            assert!(!reader.read_bit());
+        }
+        reader
+    }
+
+    #[test]
+    fn a_handle_of_any_length_reads_the_same_at_every_bit_offset() {
+        let value = [0x12u8, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
+        for counter in 0..=8usize {
+            let mut bytes = vec![0x40 | counter as u8];
+            bytes.extend_from_slice(&value[..counter]);
+            let expected = value[..counter]
+                .iter()
+                .fold(0u64, |total, byte| (total << 8) | u64::from(*byte));
+            for shift in 0..8 {
+                let mut reader = reader_at_shift(&bytes, shift);
+                assert_eq!(reader.read_handle(), expected, "{counter} at {shift}");
+                assert!(reader.check_error().is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn a_handle_longer_than_eight_bytes_is_an_error() {
+        let mut reader = DwgBitReader::new(vec![0x49; 16], DwgVersion::AC18, DxfVersion::AC1018);
+        assert_eq!(reader.read_handle(), 0);
+        let error = reader.check_error().unwrap_err().to_string();
+        assert!(error.contains("exceeds 64 bits"), "{error}");
+    }
+
+    #[test]
+    fn a_truncated_handle_reads_as_zero_and_is_an_error() {
+        let mut reader =
+            DwgBitReader::new(vec![0x44, 0x12, 0x34], DwgVersion::AC18, DxfVersion::AC1018);
+        assert_eq!(reader.read_handle(), 0);
+        let error = reader.check_error().unwrap_err().to_string();
+        assert!(error.contains("Truncated"), "{error}");
+    }
+
+    #[test]
+    fn the_last_bit_can_be_read_and_the_next_one_cannot() {
+        let mut reader = DwgBitReader::new(vec![0xFF], DwgVersion::AC18, DxfVersion::AC1018);
+        for _ in 0..8 {
+            assert!(reader.read_bit());
+        }
+        assert!(reader.check_error().is_ok());
+        assert!(!reader.read_bit());
+        let error = reader.check_error().unwrap_err().to_string();
+        assert!(error.contains("Truncated"), "{error}");
+    }
+
+    #[test]
+    fn a_reader_in_error_reads_nothing_even_with_bits_left() {
+        let mut reader = DwgBitReader::new(vec![0xFF; 4], DwgVersion::AC18, DxfVersion::AC1018);
+        reader.invalidate("stop");
+        let position = reader.position_in_bits();
+        assert!(!reader.read_bit());
+        assert_eq!(reader.position_in_bits(), position);
+        assert!(reader.read_bytes(2).is_empty());
     }
 }
 
