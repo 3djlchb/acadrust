@@ -124,3 +124,18 @@ fn a_write_from_r2007_keeps_viewport_suns() {
     let read = dwg_roundtrip(&doc);
     assert!(read.objects.get(&sun).is_some_and(is_sun));
 }
+
+/// ArqStudioCAD: rewriting an R14 or R2000 drawing in its own source version
+/// is not a downgrade, so a SUN it already holds stays (LibreDWG's
+/// example_2000.dwg holds one), as its class-bearing styles do. A new
+/// document of that version still leaves it out (the test above).
+#[test]
+fn a_same_version_legacy_rewrite_keeps_its_own_sun() {
+    for version in [DxfVersion::AC1014, DxfVersion::AC1015] {
+        let mut doc = CadDocument::with_version(version);
+        doc.dwg_source_version = Some(version);
+        let sun = add_viewport_sun(&mut doc);
+        let read = dwg_roundtrip(&doc);
+        assert!(read.objects.get(&sun).is_some_and(is_sun), "{version:?}");
+    }
+}

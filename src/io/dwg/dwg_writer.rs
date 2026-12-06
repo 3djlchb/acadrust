@@ -1542,7 +1542,11 @@ fn prepare_legacy_document(document: &mut CadDocument) {
             }
         }
     }
-    removed.extend(down_level::drop_suns(document));
+    // ArqStudioCAD: rewriting a drawing's own R14/R2000 source version is not
+    // a downgrade, so a SUN it already holds stays, as its styles do.
+    if !same_legacy_source {
+        removed.extend(down_level::drop_suns(document));
+    }
     down_level::drop_owned(document, removed);
 
     // A pre-R2010 MLEADERSTYLE names its record version in ACAD_MLEADERVER
