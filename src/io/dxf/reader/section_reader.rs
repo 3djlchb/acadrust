@@ -6161,7 +6161,9 @@ impl<'a> SectionReader<'a> {
             "SKYLIGHT_BACKGROUND" => {
                 let section = "AcDbSkyBackground";
                 ClassObjectData::SkyLightBackground(SkyLightBackground {
-                    class_version: fields.i32(section, 90),
+                    // ProgeCAD's DXF, and ours, write no class version: 1,
+                    // the one every sample's DWG holds.
+                    class_version: fields.string(section, 90).trim().parse().unwrap_or(1),
                     sun: fields.handle(section, 340),
                 })
             }

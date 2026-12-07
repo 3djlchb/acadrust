@@ -7537,7 +7537,8 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             }
             Data::SkyLightBackground(value) => {
                 self.write_class_object_header(object, "AcDbSkyBackground")?;
-                self.writer.write_i32(90, value.class_version)?;
+                // No class version: ProgeCAD writes the sun alone, and its
+                // AUDIT finds a background with a 90 here invalid.
                 self.writer.write_handle(340, value.sun)?;
                 Ok(())
             }
