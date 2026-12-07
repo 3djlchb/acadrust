@@ -170,3 +170,26 @@ fn an_implicit_legacy_ellipse_is_not_promoted_to_modern_dxf() {
         );
     }
 }
+
+#[test]
+fn a_read_four_scalar_ellipse_with_more_after_it_is_refused() {
+    // Four scalars are the native form only as the whole curve.
+    let mut edge = ellipse();
+    edge.curve.push(AssocCurveValue::Bool(true));
+    let mut document = CadDocument::new();
+    document.version = DxfVersion::AC1018;
+    let handle = document.allocate_handle();
+    document.objects.insert(
+        handle,
+        ObjectType::Associative(AssociativeObject {
+            handle,
+            owner: document.header.named_objects_dict_handle,
+            dxf_name: "ACDBASSOCEDGEACTIONPARAM".into(),
+            cpp_class_name: "AcDbAssocEdgeActionParam".into(),
+            data: AssociativeData::EdgeActionParam(edge),
+            source_version: Some(DxfVersion::AC1018),
+            ..Default::default()
+        }),
+    );
+    assert!(DwgWriter::write_to_vec(&document).is_err());
+}

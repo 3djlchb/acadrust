@@ -122,3 +122,39 @@ fn explicit_plane_parameter_trailers_are_not_silently_discarded() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires native-verified LibreDWG 2004/Surface.dwg"]
+fn plane_surface_dxf_has_no_empty_value_tail() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            let doc = sample();
+            let bytes = DxfWriter::new(&doc).write_to_vec().unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<_> = text.lines().map(str::trim).collect();
+            let pairs: Vec<_> = lines.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+            let start = pairs
+                .iter()
+                .position(|p| *p == ("5", "50C"))
+                .expect("native plane action");
+            let end = pairs[start..]
+                .iter()
+                .position(|p| p.0 == "0")
+                .map(|i| i + start)
+                .unwrap_or(pairs.len());
+            let record = &pairs[start..end];
+            let at = |name: &str| record.iter().position(|p| *p == ("100", name));
+            let surface = at("AcDbAssocSurfaceActionBody").expect("surface subclass");
+            if let Some(parameter) = at("AcDbAssocParamBasedActionBody") {
+                assert!(
+                    !record[parameter..surface].iter().any(|p| p.0 == "330"),
+                    "native AC1018 plane action has no empty-value marker and dependency: {:?}",
+                    &record[parameter..surface]
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
