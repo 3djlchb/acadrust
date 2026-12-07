@@ -117,6 +117,14 @@ impl<'a> DwgObjectWriter<'a> {
     }
 
     fn write_assoc_parameter_body(&mut self, value: &AssocParamBasedActionBody) {
+        self.write_assoc_parameter_body_layout(value, true)
+    }
+
+    fn write_assoc_parameter_body_layout(
+        &mut self,
+        value: &AssocParamBasedActionBody,
+        has_empty_value_tail: bool,
+    ) {
         if self.version.r2013_plus(self.dxf_version) {
             return;
         }
@@ -128,7 +136,7 @@ impl<'a> DwgObjectWriter<'a> {
         self.write_assoc_handles(DwgReferenceType::HardOwnership, &value.dependencies);
         self.writer.write_bit_long(value.marker);
         self.writer.write_bit_long(value.values.len() as i32);
-        if value.values.is_empty() {
+        if value.values.is_empty() && has_empty_value_tail {
             self.writer.write_bit_long(value.empty_value_marker);
             self.write_assoc_handle(DwgReferenceType::HardPointer, value.dependency);
         }
@@ -137,7 +145,15 @@ impl<'a> DwgObjectWriter<'a> {
 
     fn write_assoc_surface(&mut self, value: &AssocSurfaceActionBody) {
         self.write_assoc_action_body(&value.action_body);
-        self.write_assoc_parameter_body(&value.parameter_body);
+        self.write_assoc_parameter_body_layout(
+            &value.parameter_body,
+            !(self.dxf_version == crate::types::DxfVersion::AC1018
+                && value.kind == AssocSurfaceActionKind::Plane
+                && value.parameter_body.version == 0
+                && value.parameter_body.minor == 0
+                && value.parameter_body.empty_value_marker == 0
+                && value.parameter_body.dependency.is_null()),
+        );
         self.writer.write_bit_long(value.surface_body.version);
         self.write_assoc_handle(DwgReferenceType::HardPointer, value.surface_body.dependency);
         self.writer
@@ -1148,5 +1164,42 @@ impl<'a> DwgObjectWriter<'a> {
             }
         }
         self.register_object(object.handle);
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use crate::document::CadDocument;
+    use crate::io::dwg::dwg_stream_writers::merged_writer::DwgMergedWriter;
+    use crate::io::dwg::dwg_version::DwgVersion;
+    use crate::types::DxfVersion;
+
+    /// The main-stream bits of an R2004 plane surface action whose empty
+    /// parameter body has `marker` as its empty-value marker.
+    fn plane_bits(marker: i32) -> i64 {
+        let value = AssocSurfaceActionBody {
+            kind: AssocSurfaceActionKind::Plane,
+            parameter_body: AssocParamBasedActionBody {
+                empty_value_marker: marker,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let document = CadDocument::with_version(DxfVersion::AC1018);
+        let mut writer = DwgObjectWriter::new(&document).unwrap();
+        writer.writer.reset();
+        writer.write_assoc_surface(&value);
+        writer.writer.main().position_in_bits()
+    }
+
+    #[test]
+    fn a_native_r2004_plane_action_has_no_empty_value_tail() {
+        // With a marker the tail is written: its bit-long (and a handle in
+        // the handle stream). Without one, as native R2004 plane actions
+        // are, nothing at all: the difference is the whole bit-long.
+        let mut bits = DwgMergedWriter::new(DwgVersion::AC18, DxfVersion::AC1018);
+        bits.write_bit_long(1);
+        assert_eq!(plane_bits(1) - plane_bits(0), bits.main().position_in_bits());
     }
 }

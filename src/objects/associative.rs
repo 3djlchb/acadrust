@@ -1013,6 +1013,71 @@ pub struct AssocEdgeActionParam {
     pub curve: Vec<AssocCurveValue>,
 }
 
+impl AssocEdgeActionParam {
+    /// Whether the cached curve's arcs and ellipses hold the scalars the
+    /// readers expect in `version`, so that writing it there reads back the
+    /// same. An arc holds three reals before AC1027 and four from it; an
+    /// ellipse five, or four only as the whole curve of a native R2004
+    /// Surface edge. Parts this check cannot walk are left to the writers.
+    pub(crate) fn curve_fits(&self, version: DxfVersion) -> bool {
+        !self.has_action || curve_part_fits(&self.curve, 0, self.action_type, version, 0).is_some()
+    }
+}
+
+/// The index after `part` starting at `at` when its arcs and ellipses fit
+/// `version`; `None` when one does not. A part it cannot walk ends the walk
+/// as fitting, at the end of the values.
+fn curve_part_fits(
+    values: &[AssocCurveValue],
+    at: usize,
+    part: i32,
+    version: DxfVersion,
+    depth: usize,
+) -> Option<usize> {
+    let reals = |from: usize| {
+        values[from.min(values.len())..]
+            .iter()
+            .take_while(|v| matches!(v, AssocCurveValue::Real(_)))
+            .count()
+    };
+    match part {
+        11 | 17 => {
+            let points = values
+                .get(at..at + 3)
+                .filter(|p| p.iter().all(|v| matches!(v, AssocCurveValue::Point(_))))?;
+            let count = reals(at + points.len());
+            let end = at + 3 + count;
+            let fits = match part {
+                11 if version >= DxfVersion::AC1027 => count == 4,
+                11 => count == 3,
+                _ => {
+                    count == 5
+                        || (count == 4
+                            && depth == 0
+                            && version == DxfVersion::AC1018
+                            && end == values.len())
+                }
+            };
+            fits.then_some(end)
+        }
+        47 if depth < 8 => {
+            let Some(AssocCurveValue::Int(count)) = values.get(at) else {
+                return Some(values.len());
+            };
+            let mut next = at + 1;
+            for _ in 0..(*count).max(0) {
+                let Some(AssocCurveValue::Int(inner)) = values.get(next) else {
+                    return Some(values.len());
+                };
+                next = curve_part_fits(values, next + 1, *inner, version, depth + 1)?;
+            }
+            Some(next)
+        }
+        19 | 23 => Some(at + 2),
+        _ => Some(values.len()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AssocCurveValue {

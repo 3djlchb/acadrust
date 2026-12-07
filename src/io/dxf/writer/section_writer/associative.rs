@@ -474,6 +474,14 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
     }
 
     fn write_assoc_parameter_body(&mut self, value: &AssocParamBasedActionBody) -> Result<()> {
+        self.write_assoc_parameter_body_layout(value, true)
+    }
+
+    fn write_assoc_parameter_body_layout(
+        &mut self,
+        value: &AssocParamBasedActionBody,
+        has_empty_value_tail: bool,
+    ) -> Result<()> {
         if value.version == 0
             && value.minor == 0
             && value.dependencies.is_empty()
@@ -482,11 +490,21 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         {
             return Ok(());
         }
-        self.write_assoc_parameter_subclass(value)
+        self.write_assoc_parameter_subclass_layout(value, has_empty_value_tail)
     }
 
     /// The `AcDbAssocParamBasedActionBody` subclass, however empty.
     fn write_assoc_parameter_subclass(&mut self, value: &AssocParamBasedActionBody) -> Result<()> {
+        self.write_assoc_parameter_subclass_layout(value, true)
+    }
+
+    /// The subclass, without the empty-value marker and dependency when
+    /// `has_empty_value_tail` is false (native R2004 plane surface actions).
+    fn write_assoc_parameter_subclass_layout(
+        &mut self,
+        value: &AssocParamBasedActionBody,
+        has_empty_value_tail: bool,
+    ) -> Result<()> {
         self.writer
             .write_subclass("AcDbAssocParamBasedActionBody")?;
         self.writer.write_i32(90, value.version)?;
@@ -497,7 +515,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         }
         self.writer.write_i32(90, value.marker)?;
         self.writer.write_i32(90, value.values.len() as i32)?;
-        if value.values.is_empty() {
+        if value.values.is_empty() && has_empty_value_tail {
             self.writer.write_i32(90, value.empty_value_marker)?;
             self.writer.write_handle(330, value.dependency)?;
         }
@@ -509,7 +527,15 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
 
     fn write_assoc_surface(&mut self, value: &AssocSurfaceActionBody) -> Result<()> {
         self.write_assoc_action_body(&value.action_body)?;
-        self.write_assoc_parameter_body(&value.parameter_body)?;
+        self.write_assoc_parameter_body_layout(
+            &value.parameter_body,
+            !(self.dxf_version == crate::types::DxfVersion::AC1018
+                && value.kind == AssocSurfaceActionKind::Plane
+                && value.parameter_body.version == 0
+                && value.parameter_body.minor == 0
+                && value.parameter_body.empty_value_marker == 0
+                && value.parameter_body.dependency.is_null()),
+        )?;
         self.writer.write_subclass("AcDbAssocSurfaceActionBody")?;
         self.writer.write_i32(90, value.surface_body.version)?;
         self.writer
@@ -551,7 +577,9 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         }
         match value.kind {
             AssocSurfaceActionKind::Extend => self.writer.write_byte(280, value.option)?,
-            AssocSurfaceActionKind::Offset => self.writer.write_bool(290, value.flags[0])?,
+            AssocSurfaceActionKind::Offset | AssocSurfaceActionKind::Revolved => {
+                self.writer.write_bool(290, value.flags[0])?
+            }
             AssocSurfaceActionKind::Trim => {
                 self.writer.write_bool(290, value.flags[0])?;
                 self.writer.write_bool(290, value.flags[1])?;
@@ -812,6 +840,17 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         &mut self,
         object: &AssociativeObject,
     ) -> Result<()> {
+        if let AssociativeData::EdgeActionParam(edge) = &object.data {
+            // A curve read from a drawing is written as it was read: in
+            // another version's layout it would read back as other values.
+            // Curves built in memory are written as given.
+            if object.source_version.is_some() && !edge.curve_fits(self.dxf_version) {
+                return Err(crate::error::DxfError::NotImplemented(format!(
+                    "Cannot write associative curve {} to DXF {:?}: its arcs or ellipses hold another version's scalars",
+                    object.handle, self.dxf_version
+                )));
+            }
+        }
         self.write_assoc_header(object)?;
         match &object.data {
             AssociativeData::Unknown => {}

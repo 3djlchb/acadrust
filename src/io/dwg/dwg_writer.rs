@@ -448,6 +448,19 @@ fn validate_unknown_records(document: &CadDocument) -> Result<()> {
         }
     }
     for object in document.objects.values() {
+        if let crate::objects::ObjectType::Associative(object) = object {
+            if let crate::objects::AssociativeData::EdgeActionParam(edge) = &object.data {
+                // A curve read from a drawing is written as it was read: in
+                // another version's layout it would read back as other
+                // values. Curves built in memory are written as given.
+                if object.source_version.is_some() && !edge.curve_fits(document.version) {
+                    return Err(DxfError::NotImplemented(format!(
+                        "Cannot write associative curve {} to DWG {:?}: its arcs or ellipses hold another version's scalars",
+                        object.handle, document.version
+                    )));
+                }
+            }
+        }
         if let crate::objects::ObjectType::Arch(object) = object {
             if object.raw_dwg_data.is_none()
                 || object
@@ -1123,7 +1136,10 @@ fn prepare_roundtrip_records(document: &mut std::borrow::Cow<'_, CadDocument>) {
                     "ACAD_ROUNDTRIP_2008_TABLESTYLE_CELLSTYLEMAP",
                     Some(ObjectType::DataObject(map)),
                 ) => match (&object, &map.data) {
-                    (ObjectType::TableStyle(style), crate::objects::DataObjectData::CellStyleMap(cells)) => {
+                    (
+                        ObjectType::TableStyle(style),
+                        crate::objects::DataObjectData::CellStyleMap(cells),
+                    ) => {
                         map.owner == dictionary
                             && map.xdictionary_handle.is_none()
                             && map.reactors.iter().all(|reactor| *reactor == dictionary)
