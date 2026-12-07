@@ -91,7 +91,7 @@ fn explicit_plane_parameter_trailers_are_not_silently_discarded() {
                 owner: doc.header.named_objects_dict_handle,
                 dxf_name: "ACDBASSOCPLANESURFACEACTIONBODY".into(),
                 cpp_class_name: "AcDbAssocPlaneSurfaceActionBody".into(),
-                data: AssociativeData::SurfaceActionBody(body),
+                data: AssociativeData::SurfaceActionBody(Box::new(body)),
                 ..Default::default()
             }),
         );
