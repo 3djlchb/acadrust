@@ -4790,6 +4790,9 @@ impl CadDocument {
         let mut record = crate::objects::XRecord::named(key);
         record.handle = record_handle;
         record.owner = dictionary_handle;
+        // The dictionary is its reactor, as AutoCAD and ProgeCAD write an
+        // entry: without it ProgeCAD's AUDIT finds the entry invalid.
+        record.reactors = vec![dictionary_handle];
         self.objects
             .insert(record_handle, ObjectType::XRecord(record));
         if let Some(ObjectType::Dictionary(dictionary)) = self.objects.get_mut(&dictionary_handle) {
