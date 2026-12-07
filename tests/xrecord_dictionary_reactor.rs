@@ -12,7 +12,11 @@ use acadrust::objects::ObjectType;
 use acadrust::types::{DxfVersion, Vector3};
 use acadrust::{CadDocument, DwgReader, DwgWriter, DxfReader, DxfWriter};
 
-fn document_with_record() -> (CadDocument, acadrust::types::Handle, acadrust::types::Handle) {
+fn document_with_record() -> (
+    CadDocument,
+    acadrust::types::Handle,
+    acadrust::types::Handle,
+) {
     let mut document = CadDocument::new();
     let line = Line::from_points(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0));
     let owner = document.add_entity(EntityType::Line(line)).unwrap();
@@ -44,7 +48,10 @@ fn the_reactor_is_written_and_read_back_in_dxf_and_dwg() {
         let text = String::from_utf8_lossy(&dxf);
         let at = text.find("REACTOR_PROBE").expect("the dictionary entry");
         assert!(text[at..].contains("{ACAD_REACTORS"), "{version:?} DXF");
-        let read = DxfReader::from_reader(Cursor::new(dxf)).unwrap().read().unwrap();
+        let read = DxfReader::from_reader(Cursor::new(dxf))
+            .unwrap()
+            .read()
+            .unwrap();
         let dwg = DwgReader::from_stream(Cursor::new(DwgWriter::write_to_vec(&copy).unwrap()))
             .read()
             .unwrap();
