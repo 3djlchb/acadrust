@@ -41,7 +41,12 @@ fn revolved_surface_dxf_keeps_its_native_final_flag() {
             let bytes = DxfWriter::new(&doc).write_to_vec().unwrap();
             let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<_> = text.lines().map(str::trim).collect();
-            let pairs: Vec<_> = lines.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+            let pairs: Vec<_> = lines
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| (p[0], p[1]))
+                .collect();
             let start = pairs
                 .iter()
                 .position(|p| *p == ("5", "368"))
@@ -133,7 +138,12 @@ fn plane_surface_dxf_has_no_empty_value_tail() {
             let bytes = DxfWriter::new(&doc).write_to_vec().unwrap();
             let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<_> = text.lines().map(str::trim).collect();
-            let pairs: Vec<_> = lines.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+            let pairs: Vec<_> = lines
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| (p[0], p[1]))
+                .collect();
             let start = pairs
                 .iter()
                 .position(|p| *p == ("5", "50C"))
