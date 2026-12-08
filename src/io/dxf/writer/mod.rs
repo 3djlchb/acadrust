@@ -408,12 +408,12 @@ impl<'a> DxfWriter<'a> {
         // edits.
         let class_counts = if output_version >= crate::types::DxfVersion::AC1018 {
             let mut counter = ClassCountWriter::default();
-            self.write_sections(&mut counter, document, output_version, None)?;
+            self.write_sections(&mut counter, document, output_version, None, true)?;
             Some(counter.counts)
         } else {
             None
         };
-        self.write_sections(writer, document, output_version, class_counts)
+        self.write_sections(writer, document, output_version, class_counts, false)
     }
 
     fn write_sections<W: DxfStreamWriter>(
@@ -422,6 +422,7 @@ impl<'a> DxfWriter<'a> {
         document: &CadDocument,
         output_version: crate::types::DxfVersion,
         class_counts: Option<std::collections::HashMap<String, i32>>,
+        count_only: bool,
     ) -> Result<()> {
         let handle_start = compute_max_handle(document);
         // Count against the version actually emitted, not the one the document
@@ -438,16 +439,35 @@ impl<'a> DxfWriter<'a> {
         if let Some(counts) = class_counts {
             section_writer.set_class_instance_counts(counts);
         }
+        // ArqStudioCAD: the dry run that counts the classes' records passes
+        // over the entities that can add no count; writing each of 100,000
+        // lines twice made a DXF save 1.4 times as long (reference machine,
+        // 2026-12-07).
+        if count_only {
+            section_writer.set_count_only(
+                document
+                    .classes
+                    .iter()
+                    .map(|class| class.dxf_name.to_ascii_uppercase())
+                    .collect(),
+            );
+        }
 
-        // Write all sections
-        section_writer.write_header(document)?;
-        section_writer.write_classes(document)?;
-        section_writer.write_tables(document)?;
+        // Write all sections. ArqStudioCAD: the classes' dry run counts
+        // records in BLOCKS, ENTITIES and OBJECTS only, so it writes no
+        // other section.
+        if !count_only {
+            section_writer.write_header(document)?;
+            section_writer.write_classes(document)?;
+            section_writer.write_tables(document)?;
+        }
         section_writer.write_blocks(document)?;
         section_writer.write_entities(document)?;
         section_writer.write_objects(document)?;
-        section_writer.write_acdsdata()?;
-        section_writer.write_thumbnail(document)?;
+        if !count_only {
+            section_writer.write_acdsdata()?;
+            section_writer.write_thumbnail(document)?;
+        }
 
         // Write EOF
         writer.write_string(0, "EOF")?;

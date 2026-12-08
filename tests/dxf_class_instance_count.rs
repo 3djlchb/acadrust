@@ -4,8 +4,9 @@
 //! `91 0`, without an error. The writer used to copy the stored count,
 //! which is 0 for a new drawing and stale after records are added or erased.
 
-use acadrust::entities::{EntityType, Wipeout};
-use acadrust::types::{DxfVersion, Handle, Vector3};
+use acadrust::classes::DxfClass;
+use acadrust::entities::{Circle, EntityType, Line, LwPolyline, Text, Wipeout};
+use acadrust::types::{DxfVersion, Handle, Vector2, Vector3};
 use acadrust::{CadDocument, DxfReader, DxfWriter};
 use std::io::Cursor;
 
@@ -126,4 +127,48 @@ fn erased_record_lowers_the_count() {
     read_back.remove_entity(first).expect("erase one wipeout");
     assert_eq!(wipeouts(&read_back), 2);
     assert_eq!(class_count(&write(&read_back), "WIPEOUT"), 2);
+}
+
+/// ArqStudioCAD: the dry run that counts the classes' records passes over
+/// the entities that can add no count (a line, a circle, a text...). Among
+/// thousands of them, the counts are still those of the records written,
+/// and an entity of one of those kinds is still counted when the drawing
+/// declares a class by its name.
+#[test]
+fn counts_hold_among_entities_the_dry_run_passes_over() {
+    let (mut doc, _) = with_wipeouts(3);
+    for k in 0..2000 {
+        let x = k as f64;
+        let line = Line {
+            start: Vector3::new(x, 0.0, 0.0),
+            end: Vector3::new(x, 1.0, 0.0),
+            ..Line::new()
+        };
+        doc.add_entity(EntityType::Line(line)).unwrap();
+        let circle = Circle {
+            center: Vector3::new(x, 5.0, 0.0),
+            radius: 0.5,
+            ..Circle::new()
+        };
+        doc.add_entity(EntityType::Circle(circle)).unwrap();
+        doc.add_entity(EntityType::Text(Text::new())).unwrap();
+    }
+    for k in 0..4 {
+        let points = vec![
+            Vector2::new(k as f64, 9.0),
+            Vector2::new(k as f64 + 1.0, 9.0),
+        ];
+        doc.add_entity(EntityType::LwPolyline(LwPolyline::from_points(points)))
+            .unwrap();
+    }
+    // A class named as a kind the dry run would pass over: counted.
+    doc.classes
+        .add_or_update(DxfClass::new_entity("LWPOLYLINE", "AcDbPolyline"));
+    let text = write(&doc);
+    assert_eq!(class_count(&text, "WIPEOUT"), 3);
+    assert_eq!(class_count(&text, "LWPOLYLINE"), 4);
+    // And the drawing reads back whole.
+    let back = read(&text);
+    assert_eq!(wipeouts(&back), 3);
+    assert_eq!(back.entities().count(), 3 + 3 * 2000 + 4);
 }

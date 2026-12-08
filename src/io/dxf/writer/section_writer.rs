@@ -77,7 +77,11 @@ pub struct SectionWriter<'a, W: DxfStreamWriter> {
     paper_viewport_ids: HashMap<Handle, i16>,
     /// Set of all handles that will exist in the output DXF.
     /// Used to filter reactor/xdictionary references to non-existent objects.
-    valid_handles: HashSet<Handle>,
+    /// ArqStudioCAD: hashed by foldhash under a seed of its own (the
+    /// document's `SeededState`, for keys read from a file), not SipHash:
+    /// built for every handle twice a DXF save, once for the classes' dry
+    /// run.
+    valid_handles: HashSet<Handle, crate::document::SeededState>,
     /// Handle of the ByLayer linetype (for defaults in MLeader etc.)
     bylayer_linetype_handle: Handle,
     /// Handle of the ByBlock linetype (treated as "unset" for MLeader etc.)
@@ -109,6 +113,11 @@ pub struct SectionWriter<'a, W: DxfStreamWriter> {
     /// Records written per DXF name (upper case), used for the CLASSES
     /// instance counts. `None` keeps each class's stored count.
     class_instance_counts: Option<HashMap<String, i32>>,
+    /// ArqStudioCAD: set for the dry run that counts the classes' records
+    /// (the CLASSES section's group 91): the upper-case DXF names of the
+    /// drawing's classes. An entity whose DXF name is always one that is
+    /// not among them adds no count, so the dry run passes over it.
+    count_only: Option<std::collections::HashSet<String>>,
     /// Each dictionary's owner in the document being written
     /// (`CadDocument::owned_dictionaries`), gathered once: every table record
     /// is asked for its extension dictionary. `None` walks the document's
@@ -127,7 +136,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             sab_entries: Vec::new(),
             writing_paper_space: false,
             paper_viewport_ids: HashMap::new(),
-            valid_handles: HashSet::new(),
+            valid_handles: HashSet::default(),
             bylayer_linetype_handle: Handle::NULL,
             byblock_linetype_handle: Handle::NULL,
             model_space_handle: Handle::NULL,
@@ -140,6 +149,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             loft_reference_appid: None,
             source_dwg_context: None,
             class_instance_counts: None,
+            count_only: None,
             owned_dictionaries: None,
         }
     }
@@ -166,6 +176,34 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.class_instance_counts = Some(counts);
     }
 
+    /// ArqStudioCAD: makes this writer the dry run that counts the records
+    /// of `classes` (upper-case DXF names), passing over entities that can
+    /// add no count. Its output is discarded; only the counts matter.
+    pub(crate) fn set_count_only(&mut self, classes: std::collections::HashSet<String>) {
+        self.count_only = Some(classes);
+    }
+
+    /// The DXF name an entity is always written with, for those whose
+    /// writer starts with a fixed one and writes no child records; `None`
+    /// for every other entity.
+    fn fixed_entity_name(entity: &EntityType) -> Option<&'static str> {
+        Some(match entity {
+            EntityType::Point(_) => "POINT",
+            EntityType::Line(_) => "LINE",
+            EntityType::Circle(_) => "CIRCLE",
+            EntityType::Arc(_) => "ARC",
+            EntityType::Ellipse(_) => "ELLIPSE",
+            EntityType::Solid(e) if e.is_trace => "TRACE",
+            EntityType::Solid(_) => "SOLID",
+            EntityType::Face3D(_) => "3DFACE",
+            EntityType::Ray(_) => "RAY",
+            EntityType::XLine(_) => "XLINE",
+            EntityType::LwPolyline(_) => "LWPOLYLINE",
+            EntityType::Text(_) => "TEXT",
+            _ => return None,
+        })
+    }
+
     /// The handle the writer gives the next record it creates itself, such as
     /// a polyline VERTEX or a SEQEND.
     pub fn next_handle(&self) -> u64 {
@@ -189,7 +227,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             document.dwg_source_version.unwrap_or(document.version),
             document.maintenance_version,
         ));
-        let mut set = HashSet::new();
+        let mut set = HashSet::with_hasher(crate::document::SeededState::default());
         // Object handles — but EXCLUDE unsupported objects read from DWG that
         // have no DXF representation (Unknown with no raw_dxf_codes):
         // write_unknown_object skips those, so any reference to them would
@@ -2470,6 +2508,11 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
     fn write_entity_with_owner(&mut self, entity: &EntityType, owner: Handle) -> Result<()> {
         if super::dxf_skips_arch_entity(entity) {
             return Ok(());
+        }
+        if let (Some(classes), Some(name)) = (&self.count_only, Self::fixed_entity_name(entity)) {
+            if !classes.contains(name) {
+                return Ok(());
+            }
         }
         self.write_entity_body(entity, owner)?;
         if !matches!(
