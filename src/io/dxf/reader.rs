@@ -781,10 +781,19 @@ fn renumber_proxy_classes(document: &mut CadDocument, file_classes: &[String]) {
                 .unwrap_or(0);
         }
     };
-    for entity in document.entities_mut_keep_raw() {
-        if let EntityType::Extended(extended) = entity {
-            if let crate::entities::ExtendedEntityData::Proxy(proxy) = &mut extended.data {
-                document_number(&mut proxy.class_id);
+    // Entities are taken for change only when a proxy among them has a
+    // number to turn: most drawings have none, and many entities.
+    let to_turn = document.entities.iter().any(|entity| {
+        matches!(&**entity, EntityType::Extended(extended)
+            if matches!(&extended.data,
+                crate::entities::ExtendedEntityData::Proxy(proxy) if proxy.class_id >= 500))
+    });
+    if to_turn {
+        for entity in document.entities_mut_keep_raw() {
+            if let EntityType::Extended(extended) = entity {
+                if let crate::entities::ExtendedEntityData::Proxy(proxy) = &mut extended.data {
+                    document_number(&mut proxy.class_id);
+                }
             }
         }
     }
@@ -1019,9 +1028,13 @@ fn rewire_dangling_layout_block_records(document: &mut CadDocument) {
 /// survives a DWG save, where layers are referenced by handle (issue #763).
 fn add_referenced_missing_layers(document: &mut CadDocument) {
     let mut missing: Vec<String> = Vec::new();
+    // Entities share few layers: each name as written is looked into once.
+    let mut seen: std::collections::HashSet<&str, crate::document::SeededState> =
+        std::collections::HashSet::default();
     for entity in document.entities.iter() {
         let name = entity.common().layer.trim();
-        if !name.is_empty()
+        if seen.insert(name)
+            && !name.is_empty()
             && !document.layers.contains(name)
             && !missing.iter().any(|m| m.eq_ignore_ascii_case(name))
         {

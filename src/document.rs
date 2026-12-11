@@ -6330,11 +6330,25 @@ impl CadDocument {
         // CAD applications reject. The model refers to an application id by
         // name only (`ExtendedDataRecord::application_name`), so the APPID
         // entry takes a fresh handle and the other record keeps its own.
-        let mut taken: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        // The application ids are few and the other records many: of those,
+        // only the handles an application id also has are gathered.
+        let app_handles: std::collections::HashSet<u64, SeededState> = self
+            .app_ids
+            .iter()
+            .map(|entry| entry.handle.value())
+            .filter(|&handle| handle != 0)
+            .collect();
+        let mut taken: std::collections::HashSet<u64, SeededState> =
+            std::collections::HashSet::default();
+        let mut take = |handle: u64| {
+            if app_handles.contains(&handle) {
+                taken.insert(handle);
+            }
+        };
         macro_rules! take_table {
             ($tbl:expr) => {
                 for e in $tbl.iter() {
-                    taken.insert(e.handle().value());
+                    take(e.handle().value());
                 }
             };
         }
@@ -6348,9 +6362,9 @@ impl CadDocument {
         take_table!(self.vx_table);
         take_table!(self.block_records);
         for e in self.entities.iter() {
-            taken.insert(e.common().handle.value());
+            take(e.common().handle.value());
         }
-        taken.extend(self.objects.keys().map(|handle| handle.value()));
+        self.objects.keys().for_each(|handle| take(handle.value()));
         for control in [
             self.vports.handle(),
             self.line_types.handle(),
