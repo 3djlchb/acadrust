@@ -174,7 +174,11 @@ impl<'a> DwgObjectWriter<'a> {
         }
         match value.kind {
             AssocSurfaceActionKind::Extend => self.writer.write_byte(value.option),
-            AssocSurfaceActionKind::Offset => self.writer.write_bit(value.flags[0]),
+            // The revolved action ends with a flag after its class version
+            // (DXF 290); the offset one has no class version before it.
+            AssocSurfaceActionKind::Offset | AssocSurfaceActionKind::Revolved => {
+                self.writer.write_bit(value.flags[0])
+            }
             AssocSurfaceActionKind::Trim => {
                 self.writer.write_bit(value.flags[0]);
                 self.writer.write_bit(value.flags[1]);

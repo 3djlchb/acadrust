@@ -447,6 +447,14 @@ fn read_surface_action_layout(
     match kind {
         AssocSurfaceActionKind::Extend => value.option = reader.read_byte(),
         AssocSurfaceActionKind::Offset => value.flags[0] = reader.read_bit(),
+        // The revolved action ends with a flag after its class version
+        // (DXF 290). Records written without it (before this reader knew
+        // of it) end at the class version.
+        AssocSurfaceActionKind::Revolved
+            if has_surface_tail && reader.main_remaining_bits() > 0 =>
+        {
+            value.flags[0] = reader.read_bit()
+        }
         AssocSurfaceActionKind::Trim => {
             value.flags[0] = reader.read_bit();
             value.flags[1] = reader.read_bit();
