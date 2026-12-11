@@ -328,6 +328,9 @@ impl SabWriter {
         ) {
             contextual = Self::encode_spline_numeric_roles(&record.entity_type, &record.tokens);
             &contextual
+        } else if record.entity_type.ends_with("name_attrib-gen-attrib") {
+            contextual = Self::encode_generic_attribute_roles(&record.entity_type, &record.tokens);
+            &contextual
         } else if record.entity_type == "eye_refinement" {
             // Labelled fields: the tolerances are doubles even when SAT
             // writes them as whole numbers; the grid counts stay integers.
@@ -354,6 +357,39 @@ impl SabWriter {
 
         // End of record
         buf.push(tags::END_OF_RECORD);
+    }
+
+    /// A named generic attribute (`name_attrib-gen-attrib` and the value
+    /// attributes derived from it): after its references come four
+    /// behaviour values, which SAB tags as enums, then the name. An
+    /// `int64_attrib` value after the name is an 8-byte integer. SAT
+    /// writes all of them as plain numbers.
+    fn encode_generic_attribute_roles(entity_type: &str, tokens: &[SatToken]) -> Vec<SatToken> {
+        let int64 = entity_type.starts_with("int64_attrib-");
+        let mut result = tokens.to_vec();
+        let mut enums = 0;
+        let mut named = false;
+        for token in &mut result {
+            match token {
+                SatToken::Integer(value) if !named && enums < 4 => {
+                    *token = SatToken::Sab {
+                        tag: tags::ENUM,
+                        data: (*value as i32).to_le_bytes().to_vec(),
+                    };
+                    enums += 1;
+                }
+                SatToken::String(_) if enums == 4 && !named => named = true,
+                SatToken::Integer(value) if named && int64 => {
+                    *token = SatToken::Sab {
+                        tag: tags::INTEGER64,
+                        data: value.to_le_bytes().to_vec(),
+                    };
+                    break;
+                }
+                _ => {}
+            }
+        }
+        result
     }
 
     /// Write tokens with coordinate grouping based on entity type layout.
