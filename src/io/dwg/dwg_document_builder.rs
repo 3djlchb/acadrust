@@ -1103,6 +1103,9 @@ impl DwgDocumentBuilder {
         // cross-references (e.g. layer → linetype name) can be resolved
         // using the fully-populated handle→name maps.
         let mut block_control_entries = Vec::new();
+        // VPORT_CONTROL's entries, in the file's order: several `*Active`
+        // records tile model space, the current viewport first.
+        let mut vport_control_entries: Vec<u64> = Vec::new();
         enum ParsedEntry {
             Layer(u64, tables::LayerData),
             Block(u64, tables::BlockHeaderData),
@@ -1363,6 +1366,15 @@ impl DwgDocumentBuilder {
                     OBJ_VPORT_CONTROL => {
                         document.vports.set_handle(control_handle);
                         document.header.vport_control_handle = control_handle;
+                        let entries =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                tables::read_table_control(&mut reader).entry_handles
+                            }));
+                        if let Ok(entries) = entries {
+                            if reader.check_error().is_ok() {
+                                vport_control_entries = entries;
+                            }
+                        }
                     }
                     OBJ_APPID_CONTROL => {
                         document.app_ids.set_handle(control_handle);
@@ -2292,6 +2304,7 @@ impl DwgDocumentBuilder {
                 ParsedEntry::BlockControl(..) | ParsedEntry::VxControl(..) => {}
             }
         }
+        Self::order_vports(&mut document.vports, &vport_control_entries);
 
         // Build a reverse map: entity_handle → block_record_handle
         // from the canonical entity_handles (R2004+). R13-R2000 chains
@@ -8549,6 +8562,32 @@ impl DwgDocumentBuilder {
 
     /// Name a record's type for diagnostics: the DXF name of a fixed type,
     /// otherwise its class name, as for an unsupported object.
+    /// Puts the VPORT table's records in VPORT_CONTROL's order, as the
+    /// file lists them, not the handles' order the records were decoded
+    /// in: a tiled configuration's `*Active` records keep the current
+    /// viewport first, as the DXF reader keeps them. Records the control
+    /// does not list follow, as they were.
+    fn order_vports(vports: &mut crate::tables::Table<crate::tables::VPort>, order: &[u64]) {
+        if order.len() < 2 {
+            return;
+        }
+        let rank = |v: &crate::tables::VPort| {
+            order
+                .iter()
+                .position(|&h| h == v.handle.value())
+                .unwrap_or(usize::MAX)
+        };
+        let mut records: Vec<crate::tables::VPort> = vports.iter().cloned().collect();
+        if records.windows(2).all(|w| rank(&w[0]) <= rank(&w[1])) {
+            return;
+        }
+        records.sort_by_key(|v| rank(v));
+        vports.clear();
+        for record in records {
+            vports.add_allow_duplicate(record);
+        }
+    }
+
     fn record_type_name(class_names: &ClassNames, raw_type_code: i16) -> String {
         fixed_type_name(raw_type_code)
             .map(str::to_string)
