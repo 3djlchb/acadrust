@@ -3517,6 +3517,7 @@ impl<'a> SectionReader<'a> {
     /// without one): a proxy names its class by `500 + index` in this list.
     pub fn read_classes(&mut self, document: &mut CadDocument) -> Result<Vec<String>> {
         let mut file_classes = Vec::new();
+        let mut read = Vec::new();
         // Read classes until ENDSEC
         while let Some(pair) = self.reader.read_pair()? {
             if pair.code == 0 && pair.value_string == "ENDSEC" {
@@ -3561,10 +3562,13 @@ impl<'a> SectionReader<'a> {
                 }
                 file_classes.push(class.dxf_name.clone());
                 if !class.dxf_name.is_empty() {
-                    document.classes.add_or_update(class);
+                    read.push(class);
                 }
             }
         }
+        // The file's classes first, in its order and with its fields; the
+        // default ones it lacks after them.
+        document.classes.lead_with(read);
 
         Ok(file_classes)
     }

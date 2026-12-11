@@ -183,6 +183,31 @@ impl DxfClassCollection {
         }
     }
 
+    /// Puts `first` ahead of the classes held, in its order and with its
+    /// fields, followed by the held classes it does not name; every class
+    /// is numbered by its place (`500 + index`).
+    ///
+    /// A DXF's CLASSES section read over the default table: the file's
+    /// classes keep their order and proxy flags, so a drawing saved again
+    /// as DWG, whose classes are positional, holds them as it came.
+    pub fn lead_with(&mut self, first: Vec<DxfClass>) {
+        let held = std::mem::take(&mut self.entries);
+        self.name_index.clear();
+        let named: std::collections::HashSet<String> =
+            first.iter().map(|c| c.dxf_name.to_uppercase()).collect();
+        let rest = held
+            .into_iter()
+            .filter(|c| !named.contains(&c.dxf_name.to_uppercase()));
+        for mut class in first.into_iter().chain(rest) {
+            class.class_number = 500 + self.entries.len() as i16;
+            let key = class.dxf_name.to_uppercase();
+            // The first of a name is the one found by name, as add_or_update
+            // keeps it.
+            self.name_index.entry(key).or_insert(self.entries.len());
+            self.entries.push(class);
+        }
+    }
+
     /// Append a class verbatim, preserving order and duplicate dxf names.
     ///
     /// The DWG classes section is *positional*: a custom object's type code is

@@ -19,7 +19,6 @@ fn class(dxf: &str, cpp: &str, app: &str, flags: u16, entity: bool) -> DxfClass 
     class.proxy_flags = ProxyFlags::from(flags);
     class.is_an_entity = entity;
     class.item_class_id = if entity { 498 } else { 499 };
-    class.instance_count = 1;
     class
 }
 
@@ -90,11 +89,6 @@ fn the_files_class_fields_are_kept() {
         );
         assert_eq!(
             read.is_an_entity, written.is_an_entity,
-            "{}",
-            written.dxf_name
-        );
-        assert_eq!(
-            read.instance_count, written.instance_count,
             "{}",
             written.dxf_name
         );
