@@ -1202,4 +1202,77 @@ mod surface_tests {
         bits.write_bit_long(1);
         assert_eq!(plane_bits(1) - plane_bits(0), bits.main().position_in_bits());
     }
+
+    /// The reference type each handle of one associative object's record
+    /// is written with, R2004 (type code, then the bit size the handle
+    /// stream starts at).
+    fn reference_types(data: AssociativeData) -> Vec<(u64, DwgReferenceType)> {
+        use crate::io::dwg::dwg_stream_readers::bit_reader::DwgBitReader;
+        let mut object = AssociativeObject::new("ACDBASSOCDEPENDENCY", "AcDbAssocDependency");
+        object.handle = Handle::new(0x7000);
+        object.owner = Handle::new(0x7001);
+        object.data = data;
+        let document = CadDocument::with_version(DxfVersion::AC1018);
+        let mut writer = DwgObjectWriter::new(&document).unwrap();
+        writer.write_associative_object(&object);
+        let mut record = DwgBitReader::new(writer.output, DwgVersion::AC18, DxfVersion::AC1018);
+        let size = record.read_modular_short() as usize;
+        let data = record.read_bytes(size);
+        let mut data = DwgBitReader::new(data, DwgVersion::AC18, DxfVersion::AC1018);
+        data.read_bit_short();
+        let handles_at = data.read_raw_long();
+        data.set_position_in_bits(handles_at);
+        let mut found = Vec::new();
+        while data.position_in_bits() + 8 <= (size as i64) * 8 {
+            let mut kind = DwgReferenceType::Undefined;
+            let handle = data.read_handle_reference(0, &mut kind);
+            found.push((handle, kind));
+        }
+        found
+    }
+
+    fn kind_of(found: &[(u64, DwgReferenceType)], handle: u64) -> Option<DwgReferenceType> {
+        found.iter().find(|(h, _)| *h == handle).map(|(_, kind)| *kind)
+    }
+
+    #[test]
+    fn a_path_parameter_owns_its_parameters() {
+        // AutoCAD and ProgeCAD write them as hard owners, as DXF does (360).
+        // As pointers, nothing owns the edge parameters and ProgeCAD
+        // refuses the drawing.
+        let found = reference_types(AssociativeData::PathActionParam(AssocPathActionParam {
+            compound: AssocCompoundActionParam {
+                parameters: vec![Handle::new(0x7A1)],
+                ..Default::default()
+            },
+            version: 0,
+        }));
+        assert_eq!(kind_of(&found, 0x7A1), Some(DwgReferenceType::HardOwnership));
+    }
+
+    #[test]
+    fn an_edge_parameter_points_to_its_parameter() {
+        // DXF 330: a soft pointer, as AutoCAD and ProgeCAD write it.
+        let found = reference_types(AssociativeData::EdgeActionParam(AssocEdgeActionParam {
+            parameter: Handle::new(0x7B1),
+            ..Default::default()
+        }));
+        assert_eq!(kind_of(&found, 0x7B1), Some(DwgReferenceType::SoftPointer));
+    }
+
+    #[test]
+    fn a_surface_action_points_to_its_surface_dependency() {
+        // DXF 330: a soft pointer, as AutoCAD and ProgeCAD write it.
+        let found = reference_types(AssociativeData::SurfaceActionBody(Box::new(
+            AssocSurfaceActionBody {
+                kind: AssocSurfaceActionKind::Extruded,
+                surface_body: AssocSurfaceBody {
+                    dependency: Handle::new(0x7C1),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )));
+        assert_eq!(kind_of(&found, 0x7C1), Some(DwgReferenceType::SoftPointer));
+    }
 }
