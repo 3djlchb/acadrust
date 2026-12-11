@@ -155,7 +155,8 @@ impl<'a> DwgObjectWriter<'a> {
                 && value.parameter_body.dependency.is_null()),
         );
         self.writer.write_bit_long(value.surface_body.version);
-        self.write_assoc_handle(DwgReferenceType::HardPointer, value.surface_body.dependency);
+        // DXF 330: a soft pointer, as AutoCAD writes it.
+        self.write_assoc_handle(DwgReferenceType::SoftPointer, value.surface_body.dependency);
         self.writer
             .write_bit(value.surface_body.is_semi_associative);
         self.writer.write_bit_long(value.surface_body.marker);
@@ -262,7 +263,8 @@ impl<'a> DwgObjectWriter<'a> {
         self.writer.write_bit_short(value.class_version);
         self.writer.write_bit_short(value.status);
         self.writer.write_bit_long(value.parameters.len() as i32);
-        self.write_assoc_handles(DwgReferenceType::SoftPointer, &value.parameters);
+        // The compound owns its parameters (DXF 360), as AutoCAD writes them.
+        self.write_assoc_handles(DwgReferenceType::HardOwnership, &value.parameters);
         if let Some(child) = &value.child_parameter {
             self.writer.write_bit_short(child.status);
             self.writer.write_bit_long(child.id);
@@ -944,7 +946,8 @@ impl<'a> DwgObjectWriter<'a> {
             }
             AssociativeData::EdgeActionParam(value) => {
                 self.write_assoc_single_dependency(&value.single_dependency);
-                self.write_assoc_handle(DwgReferenceType::HardOwnership, value.parameter);
+                // DXF 330: a soft pointer, as AutoCAD writes it.
+                self.write_assoc_handle(DwgReferenceType::SoftPointer, value.parameter);
                 self.writer.write_bit(value.has_action);
                 // A detached edge stores no cached curve after the flag.
                 if value.has_action {
