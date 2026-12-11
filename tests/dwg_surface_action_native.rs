@@ -168,3 +168,46 @@ fn plane_surface_dxf_has_no_empty_value_tail() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn a_revolved_action_keeps_its_final_flag_in_dwg() {
+    // The flag after the class version (DXF 290). Without it in the
+    // record, ProgeCAD reads past the object's data and refuses the
+    // drawing ("Object improperly read").
+    use acadrust::objects::{AssocSurfaceActionBody, AssocSurfaceActionKind, AssociativeObject};
+    use acadrust::types::DxfVersion;
+    use acadrust::{CadDocument, DwgWriter};
+    use std::io::Cursor;
+    for version in [DxfVersion::AC1018, DxfVersion::AC1032] {
+        let mut doc = CadDocument::new();
+        doc.version = version;
+        let mut body = AssocSurfaceActionBody {
+            kind: AssocSurfaceActionKind::Revolved,
+            ..Default::default()
+        };
+        body.flags[0] = true;
+        body.surface_body.marker = 3;
+        let handle = doc.allocate_handle();
+        doc.objects.insert(
+            handle,
+            ObjectType::Associative(AssociativeObject {
+                handle,
+                owner: doc.header.named_objects_dict_handle,
+                dxf_name: "ACDBASSOCREVOLVEDSURFACEACTIONBODY".into(),
+                cpp_class_name: "AcDbAssocRevolvedSurfaceActionBody".into(),
+                data: AssociativeData::SurfaceActionBody(Box::new(body)),
+                ..Default::default()
+            }),
+        );
+        let back = DwgReader::from_stream(Cursor::new(DwgWriter::write_to_vec(&doc).unwrap()))
+            .read()
+            .unwrap();
+        let ObjectType::Associative(object) = &back.objects[&handle] else {
+            panic!("{version:?}: revolved action missing")
+        };
+        let AssociativeData::SurfaceActionBody(body) = &object.data else {
+            panic!("{version:?}: wrong revolved action")
+        };
+        assert!(body.flags[0], "{version:?}: the final flag is kept");
+    }
+}
