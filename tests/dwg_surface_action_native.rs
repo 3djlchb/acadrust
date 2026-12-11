@@ -211,3 +211,44 @@ fn a_revolved_action_keeps_its_final_flag_in_dwg() {
         assert!(body.flags[0], "{version:?}: the final flag is kept");
     }
 }
+
+#[test]
+#[ignore = "requires native-verified LibreDWG 2004/Surface.dwg"]
+fn surface_modeler_data_survives_dxf_and_back_to_dwg() {
+    // The DXF holds the surfaces as SAT text; the DWG save turns it back
+    // into the file's own SAB, byte for byte.
+    use acadrust::entities::EntityType;
+    use acadrust::{DwgWriter, DxfReader};
+    use std::io::Cursor;
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            let doc = sample();
+            let dxf = DxfWriter::new(&doc).write_to_vec().unwrap();
+            let read = DxfReader::from_reader(Cursor::new(dxf))
+                .unwrap()
+                .read()
+                .unwrap();
+            let back = DwgReader::from_stream(Cursor::new(DwgWriter::write_to_vec(&read).unwrap()))
+                .read()
+                .unwrap();
+            let sab = |d: &acadrust::CadDocument| -> Vec<(u64, Vec<u8>)> {
+                d.entities()
+                    .filter_map(|e| match e {
+                        EntityType::Surface(s) => {
+                            Some((s.common.handle.value(), s.acis_data.sab_data.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let (before, after) = (sab(&doc), sab(&back));
+            assert_eq!(before.len(), 5);
+            for ((handle, original), (_, written)) in before.iter().zip(after.iter()) {
+                assert!(original == written, "surface {handle:X}: SAB changed");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

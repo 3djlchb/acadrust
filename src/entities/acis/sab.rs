@@ -2286,4 +2286,32 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_generic_attribute_keeps_its_enums_and_its_int64_value() {
+        // A named generic attribute holds its four behaviour enums and,
+        // as an int64 attribute, an 8-byte value: SAT writes them all as
+        // plain numbers. As 4-byte integers ProgeCAD drops the surface's
+        // modeler data ("Data stream is empty").
+        let sat_text = "700 0 1 0
+            @8 acadrust @8 ACIS 7.0 @24 Thu Jan 01 00:00:00 2023
+            10 9.9999999999999995e-007 1e-010
+            int64_attrib-name_attrib-gen-attrib $-1 -1 $-1 $-1 $-1 2 4 1 2 @18 AcProfileEdgeIndex 3 #
+            End-of-ACIS-data
+";
+        let sab = SabWriter::write(&SatDocument::parse(sat_text).unwrap());
+        let mut enums = Vec::new();
+        for value in [2u8, 4, 1, 2] {
+            enums.extend_from_slice(&[tags::ENUM, value, 0, 0, 0]);
+        }
+        assert!(
+            sab.windows(enums.len()).any(|w| w == enums.as_slice()),
+            "the four behaviour values are enums"
+        );
+        let value = [tags::INTEGER64, 3, 0, 0, 0, 0, 0, 0, 0];
+        assert!(
+            sab.windows(value.len()).any(|w| w == value),
+            "the value is an 8-byte integer"
+        );
+    }
 }
