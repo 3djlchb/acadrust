@@ -1203,7 +1203,10 @@ mod surface_tests {
         // are, nothing at all: the difference is the whole bit-long.
         let mut bits = DwgMergedWriter::new(DwgVersion::AC18, DxfVersion::AC1018);
         bits.write_bit_long(1);
-        assert_eq!(plane_bits(1) - plane_bits(0), bits.main().position_in_bits());
+        assert_eq!(
+            plane_bits(1) - plane_bits(0),
+            bits.main().position_in_bits()
+        );
     }
 
     /// The reference type each handle of one associative object's record
@@ -1235,7 +1238,10 @@ mod surface_tests {
     }
 
     fn kind_of(found: &[(u64, DwgReferenceType)], handle: u64) -> Option<DwgReferenceType> {
-        found.iter().find(|(h, _)| *h == handle).map(|(_, kind)| *kind)
+        found
+            .iter()
+            .find(|(h, _)| *h == handle)
+            .map(|(_, kind)| *kind)
     }
 
     #[test]
@@ -1250,7 +1256,10 @@ mod surface_tests {
             },
             version: 0,
         }));
-        assert_eq!(kind_of(&found, 0x7A1), Some(DwgReferenceType::HardOwnership));
+        assert_eq!(
+            kind_of(&found, 0x7A1),
+            Some(DwgReferenceType::HardOwnership)
+        );
     }
 
     #[test]
