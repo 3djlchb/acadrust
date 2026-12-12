@@ -705,10 +705,16 @@ impl EntityCommon {
 
     /// Create new common entity data with defaults
     pub fn new() -> Self {
+        Self::on_layer("0".to_string())
+    }
+
+    /// Common entity data with defaults on `layer`: as [`new`](Self::new)
+    /// without building the default layer's name only to replace it.
+    pub(crate) fn on_layer(layer: String) -> Self {
         EntityCommon {
             raw_record: None,
             handle: Handle::NULL,
-            layer: "0".to_string(),
+            layer,
             layer_handle: None,
             color: Color::ByLayer,
             line_weight: LineWeight::ByLayer,

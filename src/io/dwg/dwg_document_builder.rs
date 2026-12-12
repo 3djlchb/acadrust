@@ -4364,32 +4364,35 @@ impl DwgDocumentBuilder {
                 // ── Simple entities ────────────────────────────────
                 OBJ_LINE => {
                     let data = entities::read_line(&mut reader, self.obj_reader.version());
-                    let mut e = Line::new();
-                    e.common = entity_common;
-                    e.start = data.start;
-                    e.end = data.end;
-                    e.thickness = data.thickness;
-                    e.normal = data.normal;
+                    let e = Line {
+                        common: entity_common,
+                        start: data.start,
+                        end: data.end,
+                        thickness: data.thickness,
+                        normal: data.normal,
+                    };
                     let _ = document.add_entity(EntityType::Line(e));
                 }
                 OBJ_POINT => {
                     let data = entities::read_point(&mut reader);
-                    let mut e = Point::new();
-                    e.common = entity_common;
-                    e.location = data.location;
-                    e.thickness = data.thickness;
-                    e.normal = data.normal;
-                    e.x_axis_angle = data.x_axis_angle;
+                    let e = Point {
+                        common: entity_common,
+                        location: data.location,
+                        thickness: data.thickness,
+                        normal: data.normal,
+                        x_axis_angle: data.x_axis_angle,
+                    };
                     let _ = document.add_entity(EntityType::Point(e));
                 }
                 OBJ_CIRCLE => {
                     let data = entities::read_circle(&mut reader);
-                    let mut e = Circle::new();
-                    e.common = entity_common;
-                    e.center = data.center;
-                    e.radius = data.radius;
-                    e.thickness = data.thickness;
-                    e.normal = data.normal;
+                    let e = Circle {
+                        common: entity_common,
+                        center: data.center,
+                        radius: data.radius,
+                        thickness: data.thickness,
+                        normal: data.normal,
+                    };
                     let _ = document.add_entity(EntityType::Circle(e));
                 }
                 OBJ_LIGHT => {
@@ -4477,14 +4480,15 @@ impl DwgDocumentBuilder {
                 }
                 OBJ_ARC => {
                     let data = entities::read_arc(&mut reader);
-                    let mut e = Arc::new();
-                    e.common = entity_common;
-                    e.center = data.center;
-                    e.radius = data.radius;
-                    e.start_angle = data.start_angle;
-                    e.end_angle = data.end_angle;
-                    e.thickness = data.thickness;
-                    e.normal = data.normal;
+                    let e = Arc {
+                        common: entity_common,
+                        center: data.center,
+                        radius: data.radius,
+                        start_angle: data.start_angle,
+                        end_angle: data.end_angle,
+                        thickness: data.thickness,
+                        normal: data.normal,
+                    };
                     let _ = document.add_entity(EntityType::Arc(e));
                 }
                 OBJ_ELLIPSE => {
@@ -9361,7 +9365,7 @@ fn map_entity_common(
     model_space_handle: Handle,
     paper_space_handle: Handle,
 ) -> EntityCommon {
-    let mut common = EntityCommon::new();
+    let mut common = EntityCommon::on_layer(maps.layer_name(data.layer_handle));
     common.handle = Handle::from(data.common.handle);
     // Resolve owner from entity_mode:
     //   0 = explicit owner (handle read from stream)
@@ -9376,7 +9380,6 @@ fn map_entity_common(
     common.transparency = data.transparency;
     common.invisible = data.invisible;
     common.linetype_scale = data.linetype_scale;
-    common.layer = maps.layer_name(data.layer_handle);
     // Keep the source handle: `layer_name` falls back to "0" when it does not
     // resolve, and the handle is the only way to tell the two apart (#113).
     common.layer_handle = (data.layer_handle != 0).then(|| Handle::from(data.layer_handle));
