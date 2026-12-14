@@ -1710,6 +1710,44 @@ mod tests {
         assert!(reader.main_remaining_bits() < 8);
     }
 
+
+    /// A revolved action ends with a flag after its class version (DXF
+    /// 290). A record written without it, as this crate's writer did
+    /// before, ends at the class version: the reader stops there and does
+    /// not take the next bit for the flag. The main stream ends where the
+    /// data does, as the object reader bounds it by the record's size.
+    #[test]
+    fn revolved_surface_action_reads_with_or_without_its_final_flag() {
+        let dwg = DwgVersion::AC18;
+        let dxf = DxfVersion::AC1018;
+        for flag in [None, Some(true)] {
+            let mut writer = DwgMergedWriter::new(dwg, dxf);
+            writer.write_bit_long(1); // action body version
+            writer.write_bit_long(0); // parameter version
+            writer.write_bit_long(0); // minor
+            writer.write_bit_long(0); // no dependencies
+            writer.write_bit_long(0); // marker
+            writer.write_bit_long(0); // no values
+            writer.write_bit_long(0); // empty-value marker
+            writer.write_handle(HardPointer, 0);
+            write_surface_body(&mut writer, 7);
+            writer.write_bit_long(0); // path status
+            writer.write_bit_long(0); // revolved class version
+            if let Some(flag) = flag {
+                writer.write_bit(flag);
+            }
+            let end = writer.main().position_in_bits();
+            let mut reader = DwgMergedReader::new(writer.merge(), dxf, writer.handle_start_bits());
+            reader.set_main_data_end(end);
+            let action =
+                read_surface_action(&mut reader, dwg, dxf, AssocSurfaceActionKind::Revolved);
+            reader.check_error().expect("revolved action");
+            assert_eq!(action.surface_body.marker, 7, "{flag:?}");
+            assert_eq!(action.flags[0], flag.unwrap_or(false), "{flag:?}");
+            assert_eq!(reader.position_in_bits(), end, "{flag:?}");
+        }
+    }
+
     fn asm_body_param(has_body: bool) -> Option<AssociativeData> {
         let dwg = DwgVersion::AC18;
         let dxf = DxfVersion::AC1018;
