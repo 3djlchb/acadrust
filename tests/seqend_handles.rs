@@ -7,8 +7,10 @@
 use std::collections::HashSet;
 use std::io::Cursor;
 
-use acadrust::entities::{AttributeDefinition, AttributeEntity, EntityType, Insert, Line};
-use acadrust::tables::BlockRecord;
+use acadrust::entities::{
+    AttributeDefinition, AttributeEntity, EntityType, Insert, Line, Polyline2D, Vertex2D,
+};
+use acadrust::tables::{BlockRecord, Layer};
 use acadrust::types::{DxfVersion, Handle, Vector3};
 use acadrust::{CadDocument, DwgReader, DwgWriter};
 
@@ -169,6 +171,68 @@ fn a_seqend_handle_an_object_holds_leaves_that_object_in_place() -> Res {
     let seqend = seqend_of(&back, pasted);
     assert!(seqend.is_some(), "the reference has no SEQEND");
     assert_ne!(seqend, Some(held));
+    Ok(())
+}
+
+#[test]
+fn a_seqend_handle_a_table_record_holds_leaves_that_record_in_place() -> Res {
+    let mut doc = drawing()?;
+    let mut walls = Layer::new("WALLS");
+    walls.handle = doc.allocate_handle();
+    let layer = walls.handle;
+    doc.layers.add(walls)?;
+    let block_end = doc
+        .block_records
+        .get("TITLE")
+        .ok_or("no block")?
+        .block_end_handle;
+    for held in [layer, block_end] {
+        let mut doc = doc.clone();
+        let (pasted, _) = title_block(&mut doc, "D", Some(held))?;
+        let back = dwg(&doc)?;
+        assert_eq!(back.layers.get("WALLS").map(|l| l.handle), Some(layer));
+        assert_filled(&back, pasted, "D");
+        let seqend = seqend_of(&back, pasted);
+        assert!(seqend.is_some(), "the reference has no SEQEND");
+        assert_ne!(seqend, Some(held));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_copied_heavy_polyline_gets_its_own_vertex_and_seqend_handles() -> Res {
+    let handles = |doc: &CadDocument, polyline: Handle| -> Vec<Handle> {
+        match doc.get_entity(polyline) {
+            Some(EntityType::Polyline2D(p)) => {
+                let vertices = p.vertices.iter().map(|v| v.handle);
+                vertices.chain(p.seqend_handle).collect()
+            }
+            _ => Vec::new(),
+        }
+    };
+    let mut doc = drawing()?;
+    let mut polyline = Polyline2D::new();
+    for x in [0.0, 5.0, 9.0] {
+        polyline
+            .vertices
+            .push(Vertex2D::new(Vector3::new(x, 0.0, 0.0)));
+    }
+    let first = doc.add_entity(EntityType::Polyline2D(polyline))?;
+    let mut doc = dwg(&doc)?;
+    let source = handles(&doc, first);
+    assert_eq!(source.len(), 4, "three vertices and a SEQEND");
+    let mut copy = doc.get_entity(first).ok_or("no polyline read")?.clone();
+    copy.common_mut().handle = Handle::NULL;
+    let copy = doc.add_entity(copy)?;
+    assert_eq!(handles(&doc, copy), source, "a copy keeps them");
+    let back = dwg(&doc)?;
+    assert_eq!(handles(&back, first), source, "the first one keeps its own");
+    let renewed = handles(&back, copy);
+    assert_eq!(renewed.len(), 4, "the copy is whole");
+    assert!(
+        renewed.iter().all(|h| !source.contains(h)),
+        "{renewed:?} shares with {source:?}"
+    );
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 //! it as a reactor (a DIMSTYLE, a LAYOUT, an associative dictionary) is kept;
 //! readers then report "Object handle not found" / "Object was erased".
 
-use acadrust::entities::{Circle, EntityType, Line};
+use acadrust::entities::{AttributeEntity, Circle, EntityType, Insert, Line};
 use acadrust::io::dwg::{DwgReader, DwgWriter};
 use acadrust::types::{Handle, Vector3};
 use acadrust::CadDocument;
@@ -34,4 +34,28 @@ fn dwg_entity_reactors_to_missing_handles_are_dropped() {
 
     let reactors = &back.get_entity(circle_handle).expect("circle survives").common().reactors;
     assert_eq!(reactors, &vec![line1_handle, line2_handle]);
+}
+
+#[test]
+fn dwg_reactors_to_records_that_are_not_entities_are_kept() {
+    let mut document = CadDocument::new();
+    let layer = document.layers.get("0").unwrap().handle;
+    let object = *document.objects.keys().min_by_key(|h| h.value()).unwrap();
+    let mut attribute = AttributeEntity::new("TAG".into(), "value".into());
+    attribute.common.handle = document.allocate_handle();
+    let attribute_handle = attribute.common.handle;
+    let mut insert = Insert::new("*Model_Space".to_string(), Vector3::ZERO);
+    insert.attributes.push(attribute);
+    document.add_entity(EntityType::Insert(insert)).unwrap();
+    let kept = vec![layer, object, attribute_handle];
+
+    let mut circle = Circle::from_center_radius(Vector3::ZERO, 5.0);
+    circle.common.reactors = kept.clone();
+    circle.common.reactors.push(Handle::new(0xDEADBEEF));
+    let circle_handle = document.add_entity(EntityType::Circle(circle)).unwrap();
+
+    let bytes = DwgWriter::write_to_vec(&document).unwrap();
+    let back = DwgReader::from_stream(std::io::Cursor::new(bytes)).read().unwrap();
+    let reactors = &back.get_entity(circle_handle).expect("circle survives").common().reactors;
+    assert_eq!(reactors, &kept);
 }

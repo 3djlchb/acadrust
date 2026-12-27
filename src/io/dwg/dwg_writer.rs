@@ -966,15 +966,39 @@ fn prepare_map_image_class(document: &mut std::borrow::Cow<'_, CadDocument>) {
 /// that handle; the reader keeps one, and an ATTRIB lost that way was gone from the saved
 /// drawing. On the output copy, a SEQEND handle already in use is cleared, so the writer
 /// allocates a fresh one; the first claimant keeps it.
+///
+/// The handles that claim a place are few and the drawing's records many: of the
+/// records, only the handles a claimant also has are gathered.
 fn prepare_unique_seqends(document: &mut std::borrow::Cow<'_, CadDocument>) {
+    use crate::document::SeededState;
     use crate::entities::EntityType;
     use crate::tables::TableEntry;
     let doc = document.as_ref();
-    let mut used = std::collections::HashSet::new();
+    let mut claimed: std::collections::HashSet<Handle, SeededState> = Default::default();
+    for entity in doc.entities() {
+        match entity {
+            EntityType::Insert(i) => claimed.extend(i.seqend_handle),
+            EntityType::Polyline2D(p) => {
+                claimed.extend(p.vertices.iter().map(|v| v.handle));
+                claimed.extend(p.seqend_handle);
+            }
+            _ => {}
+        }
+    }
+    claimed.remove(&Handle::NULL);
+    if claimed.is_empty() {
+        return;
+    }
+    let mut used: std::collections::HashSet<Handle, SeededState> = Default::default();
+    let mut take = |handle: Handle| {
+        if claimed.contains(&handle) {
+            used.insert(handle);
+        }
+    };
     macro_rules! table {
         ($t:expr) => {
-            used.insert($t.handle().value());
-            used.extend($t.iter().map(|e| e.handle().value()));
+            take($t.handle());
+            $t.iter().for_each(|e| take(e.handle()));
         };
     }
     table!(doc.layers);
@@ -988,23 +1012,19 @@ fn prepare_unique_seqends(document: &mut std::borrow::Cow<'_, CadDocument>) {
     table!(doc.vx_table);
     table!(doc.block_records);
     for record in doc.block_records.iter() {
-        used.extend([
-            record.block_entity_handle.value(),
-            record.block_end_handle.value(),
-        ]);
+        take(record.block_entity_handle);
+        take(record.block_end_handle);
     }
-    used.extend(doc.objects.keys().map(|h| h.value()));
+    doc.objects.keys().for_each(|&handle| take(handle));
     for entity in doc.entities() {
-        used.insert(entity.common().handle.value());
+        take(entity.common().handle);
         match entity {
-            EntityType::Insert(i) => {
-                used.extend(i.attributes.iter().map(|a| a.common.handle.value()))
-            }
-            EntityType::Polyline3D(p) => used.extend(p.vertices.iter().map(|v| v.handle.value())),
+            EntityType::Insert(i) => i.attributes.iter().for_each(|a| take(a.common.handle)),
+            EntityType::Polyline3D(p) => p.vertices.iter().for_each(|v| take(v.handle)),
             _ => {}
         }
     }
-    let mut claims = |h: Handle| h.is_null() || used.insert(h.value());
+    let mut claims = |h: Handle| h.is_null() || used.insert(h);
     let clashes: Vec<Handle> = doc
         .entities()
         .filter(|e| match e {

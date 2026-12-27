@@ -167,6 +167,8 @@ pub struct DwgObjectWriter<'a> {
     /// else are dropped on write — a deleted DIMENSION otherwise stays listed in
     /// its DIMSTYLE's reactors (and a deleted VIEWPORT in its layout's), and
     /// readers report "Object handle not found" / "Object was erased".
+    /// The entities' own handles are left out: `CadDocument::entity_index`
+    /// has them already (see [`Self::is_live`]).
     pub(super) live_handles: std::sync::Arc<HashSet<u64>>,
 }
 
@@ -367,7 +369,6 @@ impl<'a> DwgObjectWriter<'a> {
     fn build_live_handles(document: &CadDocument) -> HashSet<u64> {
         let mut s: HashSet<u64> = HashSet::new();
         for e in document.entities() {
-            s.insert(e.common().handle.value());
             if let EntityType::Insert(i) = e {
                 for a in &i.attributes { s.insert(a.common.handle.value()); }
                 if let Some(h) = i.seqend_handle { s.insert(h.value()); }
@@ -389,9 +390,17 @@ impl<'a> DwgObjectWriter<'a> {
         s
     }
 
+    /// Whether a record of this handle will exist in the written file: an
+    /// entity, by the index the entities are written from, or any other
+    /// record of `live_handles`.
+    pub(super) fn is_live(&self, handle: Handle) -> bool {
+        self.document.entity_index.contains_key(&handle)
+            || self.live_handles.contains(&handle.value())
+    }
+
     /// Reactors that still point at something in this document.
     pub(super) fn live_reactors(&self, reactors: &[Handle]) -> Vec<Handle> {
-        reactors.iter().copied().filter(|r| self.live_handles.contains(&r.value())).collect()
+        reactors.iter().copied().filter(|r| self.is_live(*r)).collect()
     }
 
     /// owner → child dictionary (see `xdic_owner_index`). Mirrors the fallback in

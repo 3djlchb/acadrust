@@ -2684,7 +2684,7 @@ impl<'a> DwgObjectWriter<'a> {
             .entries()
             .filter(|entry| {
                 !entry.entity_handle.is_null()
-                    && self.live_handles.contains(&entry.entity_handle.value())
+                    && self.is_live(entry.entity_handle)
             })
             .collect();
         self.writer.write_bit_long(entries.len() as i32);
