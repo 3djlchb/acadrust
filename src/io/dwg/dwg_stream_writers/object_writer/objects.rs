@@ -2682,10 +2682,7 @@ impl<'a> DwgObjectWriter<'a> {
         // none at all) would leave the reader a draw order for nothing.
         let entries: Vec<_> = table
             .entries()
-            .filter(|entry| {
-                !entry.entity_handle.is_null()
-                    && self.is_live(entry.entity_handle)
-            })
+            .filter(|entry| !entry.entity_handle.is_null() && self.is_live(entry.entity_handle))
             .collect();
         self.writer.write_bit_long(entries.len() as i32);
 

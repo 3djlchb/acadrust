@@ -55,7 +55,13 @@ fn dwg_reactors_to_records_that_are_not_entities_are_kept() {
     let circle_handle = document.add_entity(EntityType::Circle(circle)).unwrap();
 
     let bytes = DwgWriter::write_to_vec(&document).unwrap();
-    let back = DwgReader::from_stream(std::io::Cursor::new(bytes)).read().unwrap();
-    let reactors = &back.get_entity(circle_handle).expect("circle survives").common().reactors;
+    let back = DwgReader::from_stream(std::io::Cursor::new(bytes))
+        .read()
+        .unwrap();
+    let reactors = &back
+        .get_entity(circle_handle)
+        .expect("circle survives")
+        .common()
+        .reactors;
     assert_eq!(reactors, &kept);
 }
