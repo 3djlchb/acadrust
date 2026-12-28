@@ -237,6 +237,36 @@ fn a_copied_heavy_polyline_gets_its_own_vertex_and_seqend_handles() -> Res {
 }
 
 #[test]
+fn a_heavy_polyline_vertex_handle_a_layer_holds_leaves_that_layer_in_place() -> Res {
+    let mut doc = drawing()?;
+    let mut walls = Layer::new("WALLS");
+    walls.handle = doc.allocate_handle();
+    let layer = walls.handle;
+    doc.layers.add(walls)?;
+    let mut polyline = Polyline2D::new();
+    for x in [0.0, 5.0, 9.0] {
+        polyline
+            .vertices
+            .push(Vertex2D::new(Vector3::new(x, 0.0, 0.0)));
+    }
+    polyline.vertices[1].handle = layer;
+    let polyline = doc.add_entity(EntityType::Polyline2D(polyline))?;
+    match doc.get_entity(polyline) {
+        Some(EntityType::Polyline2D(p)) => assert_eq!(p.vertices[1].handle, layer),
+        _ => return Err("no polyline".into()),
+    }
+    let back = dwg(&doc)?;
+    assert_eq!(back.layers.get("WALLS").map(|l| l.handle), Some(layer));
+    let Some(EntityType::Polyline2D(p)) = back.get_entity(polyline) else {
+        return Err("no polyline read".into());
+    };
+    let at: Vec<f64> = p.vertices.iter().map(|v| v.location.x).collect();
+    assert_eq!(at, [0.0, 5.0, 9.0], "every vertex is read");
+    assert!(p.vertices.iter().all(|v| v.handle != layer));
+    Ok(())
+}
+
+#[test]
 fn the_document_written_keeps_the_seqend_handle_it_was_given() -> Res {
     let mut doc = drawing()?;
     let taken = doc.allocate_handle();
